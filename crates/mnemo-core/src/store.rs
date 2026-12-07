@@ -1,0 +1,518 @@
+//! SQLite storage. The database is also the transcription queue, so no job lives only in memory.
+//!
+//! Status flow: recording -> recorded -> transcribing -> done | failed;  any -> cancelled (Trash).
+
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use std::path::Path;
+
+use crate::search;
+
+pub type Result<T> = rusqlite::Result<T>;
+
+const SCHEMA_VERSION: i64 = 1;
+pub const MAX_AUTO_ATTEMPTS: i64 = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Recording,
+    Recorded,
+    Transcribing,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Recording => "recording",
+            Status::Recorded => "recorded",
+            Status::Transcribing => "transcribing",
+            Status::Done => "done",
+            Status::Failed => "failed",
+            Status::Cancelled => "cancelled",
+        }
+    }
+    fn parse(s: &str) -> Status {
+        match s {
+            "recording" => Status::Recording,
+            "recorded" => Status::Recorded,
+            "transcribing" => Status::Transcribing,
+            "done" => Status::Done,
+            "failed" => Status::Failed,
+            _ => Status::Cancelled,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Context {
+    pub app_exe: Option<String>,
+    pub window_title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Memo {
+    pub id: String,
+    pub started_at: i64,
+    pub duration_ms: Option<i64>,
+    pub audio_path: String,
+    pub status: Status,
+    pub transcript: Option<String>,
+    pub transcript_raw: Option<String>,
+    pub language: Option<String>,
+    pub engine: Option<String>,
+    pub error: Option<String>,
+    pub attempts: i64,
+    pub edited_at: Option<i64>,
+    pub deleted_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Job {
+    pub id: String,
+    pub audio_path: String,
+    pub attempts: i64,
+}
+
+/// What the startup recovery pass found. Caller repairs the WAV files of `unfinished_recordings`
+/// and then calls `mark_recorded` for each.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Recovery {
+    pub unfinished_recordings: Vec<(String, String)>, // (id, audio_path)
+    pub requeued_transcriptions: usize,
+}
+
+const MEMO_COLS: &str = "id, started_at, duration_ms, audio_path, status, transcript, transcript_raw, \
+    language, engine, error, attempts, edited_at, deleted_at";
+
+fn memo_from_row(r: &Row) -> Result<Memo> {
+    Ok(Memo {
+        id: r.get(0)?,
+        started_at: r.get(1)?,
+        duration_ms: r.get(2)?,
+        audio_path: r.get(3)?,
+        status: Status::parse(&r.get::<_, String>(4)?),
+        transcript: r.get(5)?,
+        transcript_raw: r.get(6)?,
+        language: r.get(7)?,
+        engine: r.get(8)?,
+        error: r.get(9)?,
+        attempts: r.get(10)?,
+        edited_at: r.get(11)?,
+        deleted_at: r.get(12)?,
+    })
+}
+
+pub struct Store {
+    conn: Connection,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> Result<Self> {
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version < 1 {
+            conn.execute_batch(
+                r#"
+                CREATE TABLE memos(
+                    id TEXT PRIMARY KEY,
+                    started_at INTEGER NOT NULL,
+                    duration_ms INTEGER,
+                    audio_path TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    transcript TEXT,
+                    transcript_raw TEXT,
+                    transcript_search TEXT NOT NULL DEFAULT '',
+                    language TEXT,
+                    engine TEXT,
+                    error TEXT,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    edited_at INTEGER,
+                    deleted_at INTEGER
+                );
+                CREATE INDEX memos_started ON memos(started_at DESC);
+                CREATE INDEX memos_status ON memos(status, started_at);
+                CREATE TABLE memo_context(
+                    memo_id TEXT PRIMARY KEY REFERENCES memos(id) ON DELETE CASCADE,
+                    app_exe TEXT, window_title TEXT, captured_at INTEGER NOT NULL
+                );
+                CREATE TABLE tags(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, kind TEXT);
+                CREATE TABLE memo_tags(
+                    memo_id TEXT NOT NULL REFERENCES memos(id) ON DELETE CASCADE,
+                    tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+                    source TEXT NOT NULL, PRIMARY KEY(memo_id, tag_id)
+                );
+                CREATE TABLE reminders(
+                    id INTEGER PRIMARY KEY,
+                    memo_id TEXT NOT NULL REFERENCES memos(id) ON DELETE CASCADE,
+                    due_at INTEGER NOT NULL, text TEXT NOT NULL, done_at INTEGER
+                );
+                CREATE TABLE memo_links(
+                    a_id TEXT NOT NULL REFERENCES memos(id) ON DELETE CASCADE,
+                    b_id TEXT NOT NULL REFERENCES memos(id) ON DELETE CASCADE,
+                    score REAL, source TEXT NOT NULL, PRIMARY KEY(a_id, b_id)
+                );
+                CREATE VIRTUAL TABLE memos_fts USING fts5(
+                    transcript_search, content='memos', content_rowid='rowid', tokenize='unicode61'
+                );
+                CREATE TRIGGER memos_ai AFTER INSERT ON memos BEGIN
+                    INSERT INTO memos_fts(rowid, transcript_search) VALUES (new.rowid, new.transcript_search);
+                END;
+                CREATE TRIGGER memos_ad AFTER DELETE ON memos BEGIN
+                    INSERT INTO memos_fts(memos_fts, rowid, transcript_search)
+                        VALUES ('delete', old.rowid, old.transcript_search);
+                END;
+                CREATE TRIGGER memos_au AFTER UPDATE OF transcript_search ON memos BEGIN
+                    INSERT INTO memos_fts(memos_fts, rowid, transcript_search)
+                        VALUES ('delete', old.rowid, old.transcript_search);
+                    INSERT INTO memos_fts(rowid, transcript_search) VALUES (new.rowid, new.transcript_search);
+                END;
+                "#,
+            )?;
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        }
+        Ok(Self { conn })
+    }
+
+    /// Called on hotkey down, *before* the first audio byte is written.
+    pub fn create_memo(&self, id: &str, started_at: i64, audio_path: &str, ctx: Option<&Context>) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO memos(id, started_at, audio_path, status) VALUES (?1, ?2, ?3, 'recording')",
+            params![id, started_at, audio_path],
+        )?;
+        if let Some(c) = ctx {
+            tx.execute(
+                "INSERT INTO memo_context(memo_id, app_exe, window_title, captured_at) VALUES (?1, ?2, ?3, ?4)",
+                params![id, c.app_exe, c.window_title, started_at],
+            )?;
+        }
+        tx.commit()
+    }
+
+    pub fn mark_recorded(&self, id: &str, duration_ms: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE memos SET status='recorded', duration_ms=?2 WHERE id=?1 AND status='recording'",
+            params![id, duration_ms],
+        )?;
+        Ok(())
+    }
+
+    /// Too-short or Esc-cancelled recording: goes to Trash, never transcribed.
+    pub fn cancel(&self, id: &str, now: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE memos SET status='cancelled', deleted_at=?2 WHERE id=?1",
+            params![id, now],
+        )?;
+        Ok(())
+    }
+
+    /// Atomically claim the oldest waiting memo for transcription.
+    pub fn claim_next_job(&self) -> Result<Option<Job>> {
+        self.conn
+            .query_row(
+                "UPDATE memos SET status='transcribing', attempts=attempts+1
+                 WHERE id = (SELECT id FROM memos WHERE status='recorded' AND deleted_at IS NULL
+                             ORDER BY started_at LIMIT 1)
+                 RETURNING id, audio_path, attempts",
+                [],
+                |r| Ok(Job { id: r.get(0)?, audio_path: r.get(1)?, attempts: r.get(2)? }),
+            )
+            .optional()
+    }
+
+    pub fn complete_job(&self, id: &str, text: &str, language: Option<&str>, engine: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE memos SET status='done', transcript=?2, transcript_raw=?2, transcript_search=?3,
+                 language=?4, engine=?5, error=NULL
+             WHERE id=?1",
+            params![id, text, search::normalize(text), language, engine],
+        )?;
+        Ok(())
+    }
+
+    /// Failed attempt. Re-queued automatically until `MAX_AUTO_ATTEMPTS`, then left `failed`
+    /// for a manual retry from the UI. Returns the resulting status.
+    pub fn fail_job(&self, id: &str, error: &str) -> Result<Status> {
+        let s: String = self.conn.query_row(
+            "UPDATE memos SET error=?2,
+                 status = CASE WHEN attempts < ?3 THEN 'recorded' ELSE 'failed' END
+             WHERE id=?1 RETURNING status",
+            params![id, error, MAX_AUTO_ATTEMPTS],
+            |r| r.get(0),
+        )?;
+        Ok(Status::parse(&s))
+    }
+
+    pub fn retry(&self, id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE memos SET status='recorded', attempts=0, error=NULL WHERE id=?1 AND status='failed'",
+            params![id],
+        )?;
+        Ok(())
+    }
+
+    pub fn edit_transcript(&self, id: &str, text: &str, now: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE memos SET transcript=?2, transcript_search=?3, edited_at=?4 WHERE id=?1",
+            params![id, text, search::normalize(text), now],
+        )?;
+        Ok(())
+    }
+
+    pub fn revert_transcript(&self, id: &str) -> Result<()> {
+        let raw: Option<String> =
+            self.conn.query_row("SELECT transcript_raw FROM memos WHERE id=?1", params![id], |r| r.get(0))?;
+        let raw = raw.unwrap_or_default();
+        self.conn.execute(
+            "UPDATE memos SET transcript=?2, transcript_search=?3, edited_at=NULL WHERE id=?1",
+            params![id, raw, search::normalize(&raw)],
+        )?;
+        Ok(())
+    }
+
+    pub fn soft_delete(&self, id: &str, now: i64) -> Result<()> {
+        self.conn.execute("UPDATE memos SET deleted_at=?2 WHERE id=?1", params![id, now])?;
+        Ok(())
+    }
+
+    pub fn restore(&self, id: &str) -> Result<()> {
+        self.conn.execute("UPDATE memos SET deleted_at=NULL WHERE id=?1 AND status!='cancelled'", params![id])?;
+        Ok(())
+    }
+
+    /// Permanently remove trashed memos older than `cutoff`. Returns their audio paths to delete.
+    pub fn purge_trash(&self, cutoff: i64) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("DELETE FROM memos WHERE deleted_at IS NOT NULL AND deleted_at < ?1 RETURNING audio_path")?;
+        let paths = stmt.query_map(params![cutoff], |r| r.get(0))?.collect();
+        paths
+    }
+
+    pub fn get(&self, id: &str) -> Result<Option<Memo>> {
+        self.conn
+            .query_row(&format!("SELECT {MEMO_COLS} FROM memos WHERE id=?1"), params![id], memo_from_row)
+            .optional()
+    }
+
+    pub fn context(&self, id: &str) -> Result<Option<Context>> {
+        self.conn
+            .query_row(
+                "SELECT app_exe, window_title FROM memo_context WHERE memo_id=?1",
+                params![id],
+                |r| Ok(Context { app_exe: r.get(0)?, window_title: r.get(1)? }),
+            )
+            .optional()
+    }
+
+    /// Library list, newest first, excluding Trash.
+    pub fn list(&self, limit: i64, offset: i64) -> Result<Vec<Memo>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {MEMO_COLS} FROM memos WHERE deleted_at IS NULL ORDER BY started_at DESC LIMIT ?1 OFFSET ?2"
+        ))?;
+        let rows = stmt.query_map(params![limit, offset], memo_from_row)?.collect();
+        rows
+    }
+
+    pub fn search(&self, query: &str, limit: i64) -> Result<Vec<Memo>> {
+        let Some(q) = search::fts_query(query) else { return Ok(vec![]) };
+        let cols = MEMO_COLS.split(", ").map(|c| format!("m.{c}")).collect::<Vec<_>>().join(", ");
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {cols} FROM memos_fts f JOIN memos m ON m.rowid = f.rowid
+             WHERE memos_fts MATCH ?1 AND m.deleted_at IS NULL
+             ORDER BY m.started_at DESC LIMIT ?2"
+        ))?;
+        let rows = stmt.query_map(params![q, limit], memo_from_row)?.collect();
+        rows
+    }
+
+    /// Startup pass after a crash or kill.
+    pub fn recover(&self) -> Result<Recovery> {
+        let mut stmt = self.conn.prepare("SELECT id, audio_path FROM memos WHERE status='recording'")?;
+        let unfinished = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<_>>>()?;
+        let requeued = self
+            .conn
+            .execute("UPDATE memos SET status='recorded', attempts=MAX(attempts-1, 0) WHERE status='transcribing'", [])?;
+        Ok(Recovery { unfinished_recordings: unfinished, requeued_transcriptions: requeued })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store_with(id: &str, at: i64) -> Store {
+        let s = Store::open_in_memory().unwrap();
+        s.create_memo(id, at, &format!("audio/{id}.wav"), None).unwrap();
+        s
+    }
+
+    fn transcribed(s: &Store, id: &str, at: i64, text: &str) {
+        s.create_memo(id, at, &format!("audio/{id}.wav"), None).unwrap();
+        s.mark_recorded(id, 1000).unwrap();
+        let job = s.claim_next_job().unwrap().unwrap();
+        assert_eq!(job.id, id);
+        s.complete_job(id, text, Some("el"), "test").unwrap();
+    }
+
+    #[test]
+    fn memo_exists_as_recording_before_audio() {
+        let s = store_with("a", 1);
+        assert_eq!(s.get("a").unwrap().unwrap().status, Status::Recording);
+        assert_eq!(s.claim_next_job().unwrap(), None, "recording memos are not jobs yet");
+    }
+
+    #[test]
+    fn full_happy_path() {
+        let s = store_with("a", 1);
+        s.mark_recorded("a", 4200).unwrap();
+        let job = s.claim_next_job().unwrap().unwrap();
+        assert_eq!((job.id.as_str(), job.attempts), ("a", 1));
+        assert_eq!(s.get("a").unwrap().unwrap().status, Status::Transcribing);
+        assert_eq!(s.claim_next_job().unwrap(), None, "a job is claimed once");
+        s.complete_job("a", "Μια ιδέα", Some("el"), "whisper").unwrap();
+        let m = s.get("a").unwrap().unwrap();
+        assert_eq!(m.status, Status::Done);
+        assert_eq!(m.duration_ms, Some(4200));
+        assert_eq!(m.transcript.as_deref(), Some("Μια ιδέα"));
+        assert_eq!(m.transcript_raw.as_deref(), Some("Μια ιδέα"));
+    }
+
+    #[test]
+    fn jobs_are_claimed_oldest_first() {
+        let s = Store::open_in_memory().unwrap();
+        for (id, at) in [("new", 30), ("old", 10), ("mid", 20)] {
+            s.create_memo(id, at, "x.wav", None).unwrap();
+            s.mark_recorded(id, 1).unwrap();
+        }
+        let order: Vec<_> = std::iter::from_fn(|| s.claim_next_job().unwrap()).map(|j| j.id).collect();
+        assert_eq!(order, ["old", "mid", "new"]);
+    }
+
+    #[test]
+    fn failures_requeue_then_stop_at_max_attempts() {
+        let s = store_with("a", 1);
+        s.mark_recorded("a", 1).unwrap();
+        for _ in 1..MAX_AUTO_ATTEMPTS {
+            s.claim_next_job().unwrap().unwrap();
+            assert_eq!(s.fail_job("a", "cuda oom").unwrap(), Status::Recorded);
+        }
+        s.claim_next_job().unwrap().unwrap();
+        assert_eq!(s.fail_job("a", "cuda oom").unwrap(), Status::Failed);
+        assert_eq!(s.claim_next_job().unwrap(), None);
+        let m = s.get("a").unwrap().unwrap();
+        assert_eq!(m.error.as_deref(), Some("cuda oom"));
+        s.retry("a").unwrap();
+        assert_eq!(s.claim_next_job().unwrap().unwrap().attempts, 1);
+    }
+
+    #[test]
+    fn recovery_finds_unfinished_and_requeues_interrupted() {
+        let s = Store::open_in_memory().unwrap();
+        s.create_memo("rec", 1, "rec.wav", None).unwrap();
+        s.create_memo("tx", 2, "tx.wav", None).unwrap();
+        s.mark_recorded("tx", 1).unwrap();
+        s.claim_next_job().unwrap().unwrap(); // crash mid-transcription
+        let r = s.recover().unwrap();
+        assert_eq!(r.unfinished_recordings, vec![("rec".to_string(), "rec.wav".to_string())]);
+        assert_eq!(r.requeued_transcriptions, 1);
+        let job = s.claim_next_job().unwrap().unwrap();
+        assert_eq!((job.id.as_str(), job.attempts), ("tx", 1), "crash does not burn an attempt");
+    }
+
+    #[test]
+    fn search_ignores_accents_case_and_final_sigma() {
+        let s = Store::open_in_memory().unwrap();
+        transcribed(&s, "a", 1, "Σκέψη για τις Ιδέες του project");
+        transcribed(&s, "b", 2, "Buy milk");
+        let ids = |q: &str| s.search(q, 10).unwrap().into_iter().map(|m| m.id).collect::<Vec<_>>();
+        assert_eq!(ids("σκεψη"), ["a"]);
+        assert_eq!(ids("ΙΔΕΕΣ"), ["a"]);
+        assert_eq!(ids("ιδε"), ["a"], "prefix match");
+        assert_eq!(ids("PROJECT σκέψη"), ["a"]);
+        assert_eq!(ids("milk"), ["b"]);
+        assert!(ids("nothing").is_empty());
+        assert!(ids("\" OR *").is_empty(), "user input never breaks FTS syntax");
+    }
+
+    #[test]
+    fn edit_updates_search_and_revert_restores_raw() {
+        let s = Store::open_in_memory().unwrap();
+        transcribed(&s, "a", 1, "Μίλκ");
+        s.edit_transcript("a", "Γάλα", 99).unwrap();
+        assert_eq!(s.search("γαλα", 10).unwrap().len(), 1);
+        assert!(s.search("μιλκ", 10).unwrap().is_empty());
+        let m = s.get("a").unwrap().unwrap();
+        assert_eq!((m.transcript.as_deref(), m.transcript_raw.as_deref(), m.edited_at), (Some("Γάλα"), Some("Μίλκ"), Some(99)));
+        s.revert_transcript("a").unwrap();
+        assert_eq!(s.search("μιλκ", 10).unwrap().len(), 1);
+        assert_eq!(s.get("a").unwrap().unwrap().edited_at, None);
+    }
+
+    #[test]
+    fn trash_hides_restores_and_purges() {
+        let s = Store::open_in_memory().unwrap();
+        transcribed(&s, "a", 1, "keep me");
+        s.soft_delete("a", 100).unwrap();
+        assert!(s.list(10, 0).unwrap().is_empty());
+        assert!(s.search("keep", 10).unwrap().is_empty());
+        s.restore("a").unwrap();
+        assert_eq!(s.list(10, 0).unwrap().len(), 1);
+        s.soft_delete("a", 100).unwrap();
+        assert!(s.purge_trash(100).unwrap().is_empty(), "not old enough");
+        assert_eq!(s.purge_trash(101).unwrap(), ["audio/a.wav"]);
+        assert_eq!(s.get("a").unwrap(), None);
+    }
+
+    #[test]
+    fn cancelled_memo_is_never_transcribed() {
+        let s = store_with("a", 1);
+        s.cancel("a", 5).unwrap();
+        s.mark_recorded("a", 1).unwrap(); // late stop event must not resurrect it
+        assert_eq!(s.claim_next_job().unwrap(), None);
+        assert_eq!(s.get("a").unwrap().unwrap().status, Status::Cancelled);
+    }
+
+    #[test]
+    fn context_is_stored_with_memo() {
+        let s = Store::open_in_memory().unwrap();
+        let ctx = Context { app_exe: Some("Code.exe".into()), window_title: Some("main.rs - Mnemo".into()) };
+        s.create_memo("a", 1, "a.wav", Some(&ctx)).unwrap();
+        assert_eq!(s.context("a").unwrap(), Some(ctx));
+    }
+
+    #[test]
+    fn list_is_newest_first() {
+        let s = Store::open_in_memory().unwrap();
+        for (id, at) in [("a", 1), ("c", 3), ("b", 2)] {
+            s.create_memo(id, at, "x.wav", None).unwrap();
+        }
+        let ids: Vec<_> = s.list(10, 0).unwrap().into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["c", "b", "a"]);
+    }
+
+    #[test]
+    fn reopening_file_db_keeps_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("mnemo.db");
+        {
+            let s = Store::open(&p).unwrap();
+            transcribed(&s, "a", 1, "persist");
+        }
+        let s = Store::open(&p).unwrap();
+        assert_eq!(s.search("persist", 10).unwrap().len(), 1);
+    }
+}

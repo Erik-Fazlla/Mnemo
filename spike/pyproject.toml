@@ -1,0 +1,18 @@
+[project]
+name = "mnemo-speech-spike"
+version = "0.1.0"
+description = "Throwaway benchmark: Whisper large-v3-turbo vs Parakeet TDT 0.6B v3 on Greek/English memos"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "faster-whisper>=1.1",
+    "onnx-asr[gpu,hub]>=0.7",
+    "nvidia-cublas-cu12",
+    "nvidia-cudnn-cu12>=9,<10",
+    "jiwer>=3.0",
+    "soundfile>=0.12",
+    "pyarrow>=15",
+    "huggingface-hub>=0.24",
+]
+
+[tool.uv]
+required-environments = ["sys_platform == 'win32' and platform_machine == 'AMD64'"]

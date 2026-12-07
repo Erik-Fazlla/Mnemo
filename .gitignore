@@ -1,0 +1,14 @@
+# spike
+spike/samples/*
+!spike/samples/.gitkeep
+spike/results*.md
+spike/.venv/
+spike/.voices/
+spike/.models/
+spike/uv.lock
+__pycache__/
+
+# rust / tauri (later)
+target/
+node_modules/
+dist/

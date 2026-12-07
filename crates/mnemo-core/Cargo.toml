@@ -1,0 +1,13 @@
+[package]
+name = "mnemo-core"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Mnemo core: recording state, storage, transcription queue (no UI)."
+
+[dependencies]
+unicode-normalization = "0.1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+[dev-dependencies]
+tempfile = "3"
