@@ -16,6 +16,14 @@ pub struct Settings {
     pub model: String,
     /// Names and terms that help recognition (fed to Whisper as the initial prompt).
     pub vocabulary: String,
+    /// Folder for Markdown notes (e.g. an Obsidian vault subfolder). Empty = export off.
+    pub export_folder: String,
+    /// Keep notes in sync automatically as memos are transcribed, edited or deleted.
+    pub export_auto: bool,
+    /// Copy the audio into `<export_folder>/audio` and embed it in the note.
+    pub export_audio: bool,
+    /// Play a short sound when recording starts and stops.
+    pub chime: bool,
 }
 
 impl Default for Settings {
@@ -26,6 +34,10 @@ impl Default for Settings {
             capture_context: true,
             model: crate::model::DEFAULT_MODEL.into(),
             vocabulary: String::new(),
+            export_folder: String::new(),
+            export_auto: true,
+            export_audio: false,
+            chime: true,
         }
     }
 }

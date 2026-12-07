@@ -53,7 +53,12 @@ impl From<Context> for ContextDto {
 
 fn dto(st: &AppState, m: Memo) -> MemoDto {
     MemoDto {
-        audio_path: st.paths.resolve(&m.audio_path).to_string_lossy().into_owned(),
+        // Typed notes have no audio.
+        audio_path: if m.audio_path.is_empty() {
+            String::new()
+        } else {
+            st.paths.resolve(&m.audio_path).to_string_lossy().into_owned()
+        },
         id: m.id,
         started_at: m.started_at,
         duration_ms: m.duration_ms,
@@ -91,6 +96,7 @@ pub fn get_memo(st: State<AppState>, id: String) -> CmdResult<Option<MemoDetail>
 #[tauri::command]
 pub fn update_transcript(app: AppHandle, st: State<AppState>, id: String, text: String) -> CmdResult<()> {
     lock(&st.store).edit_transcript(&id, &text, now_ms()).map_err(err)?;
+    crate::exporter::sync_in_background(&app, &id);
     let _ = app.emit("memos-changed", ());
     Ok(())
 }
@@ -98,6 +104,7 @@ pub fn update_transcript(app: AppHandle, st: State<AppState>, id: String, text: 
 #[tauri::command]
 pub fn revert_transcript(app: AppHandle, st: State<AppState>, id: String) -> CmdResult<()> {
     lock(&st.store).revert_transcript(&id).map_err(err)?;
+    crate::exporter::sync_in_background(&app, &id);
     let _ = app.emit("memos-changed", ());
     Ok(())
 }
@@ -105,6 +112,7 @@ pub fn revert_transcript(app: AppHandle, st: State<AppState>, id: String) -> Cmd
 #[tauri::command]
 pub fn delete_memo(app: AppHandle, st: State<AppState>, id: String) -> CmdResult<()> {
     lock(&st.store).soft_delete(&id, now_ms()).map_err(err)?;
+    crate::exporter::sync_in_background(&app, &id);
     let _ = app.emit("memos-changed", ());
     Ok(())
 }
@@ -119,6 +127,7 @@ pub fn list_trash(st: State<AppState>) -> CmdResult<Vec<MemoDto>> {
 pub fn restore_memo(app: AppHandle, st: State<AppState>, id: String) -> CmdResult<()> {
     lock(&st.store).restore(&id).map_err(err)?;
     st.wake_worker();
+    crate::exporter::sync_in_background(&app, &id);
     let _ = app.emit("memos-changed", ());
     Ok(())
 }
@@ -128,6 +137,43 @@ pub fn retry_memo(app: AppHandle, st: State<AppState>, id: String) -> CmdResult<
     lock(&st.store).retry(&id).map_err(err)?;
     st.wake_worker();
     let _ = app.emit("memos-changed", ());
+    Ok(())
+}
+
+/// Write every finished memo to the export folder now.
+#[tauri::command]
+pub async fn export_all(app: AppHandle) -> CmdResult<crate::exporter::Summary> {
+    tauri::async_runtime::spawn_blocking(move || crate::exporter::sync_all(&app.state::<AppState>()))
+        .await
+        .map_err(err)?
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// A typed note (no recording). Returns its id so the UI can open it for writing.
+#[tauri::command]
+pub fn create_note(app: AppHandle, st: State<AppState>) -> CmdResult<String> {
+    let id = ulid::Ulid::new().to_string();
+    lock(&st.store).create_text_memo(&id, now_ms(), "").map_err(err)?;
+    let _ = app.emit("memos-changed", ());
+    Ok(id)
+}
+
+/// Drop a typed note that was opened but never written in.
+#[tauri::command]
+pub fn discard_empty_note(app: AppHandle, st: State<AppState>, id: String) -> CmdResult<()> {
+    let empty_typed = lock(&st.store)
+        .get(&id)
+        .map_err(err)?
+        .map(|m| m.engine.as_deref() == Some("typed") && m.transcript.as_deref().unwrap_or("").trim().is_empty())
+        .unwrap_or(false);
+    if empty_typed {
+        // Remove any note an earlier export wrote for it, before the row (and its record) goes.
+        if let Err(e) = crate::exporter::sync_memo(&st, &id) {
+            log::warn!("export cleanup for {id}: {e:#}");
+        }
+        lock(&st.store).discard(&id).map_err(err)?;
+        let _ = app.emit("memos-changed", ());
+    }
     Ok(())
 }
 
@@ -191,6 +237,17 @@ pub fn save_settings(app: AppHandle, st: State<AppState>, settings: Settings) ->
     }
     new.save(&st.paths.settings).map_err(err)?;
     *lock(&st.settings) = new.clone();
+    // A new export folder (or turning on audio copies) catches up on every existing memo.
+    let export_changed = new.export_folder != old.export_folder
+        || new.export_audio != old.export_audio
+        || (new.export_auto && !old.export_auto);
+    if export_changed && new.export_auto && !new.export_folder.trim().is_empty() {
+        let app2 = app.clone();
+        std::thread::spawn(move || match crate::exporter::sync_all(&app2.state::<AppState>()) {
+            Ok(s) => crate::controller::notice(&app2, &format!("Exported {} notes to {}", s.written + s.unchanged, s.folder)),
+            Err(e) => crate::controller::notice(&app2, &format!("Export failed: {e:#}")),
+        });
+    }
     st.wake_worker();
     let _ = app.emit("settings-changed", new.clone());
     Ok(new)

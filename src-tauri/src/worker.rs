@@ -130,11 +130,13 @@ fn run(app: AppHandle, wake: Receiver<()>) {
         {
             let store = lock(&st.store);
             match outcome {
-                Ok((tr, name)) => {
-                    if let Err(e) = store.complete_job(&job.id, &tr.text, tr.language.as_deref(), &name) {
-                        log::error!("save transcript: {e}");
+                Ok((tr, name)) => match store.complete_job(&job.id, &tr.text, tr.language.as_deref(), &name) {
+                    Ok(()) => {
+                        drop(store);
+                        crate::exporter::sync_in_background(&app, &job.id);
                     }
-                }
+                    Err(e) => log::error!("save transcript: {e}"),
+                },
                 Err(e) => {
                     log::error!("transcription failed for {}: {e:#}", job.id);
                     let _ = store.fail_job(&job.id, &format!("{e:#}"));

@@ -553,6 +553,50 @@ kbd {
   font-weight: 650;
 }
 
+.note-btn {
+  margin-left: auto;
+  height: 36px;
+  border-radius: 18px;
+}
+.note-btn + .record-btn {
+  margin-left: 0;
+}
+.group {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+}
+.group legend {
+  font-weight: 600;
+  padding: 0 4px;
+}
+.group small {
+  color: var(--muted);
+}
+.folder-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.folder-row input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.ghost:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 /* ---------- modal ---------- */
 .modal-backdrop {
   position: fixed;

@@ -94,7 +94,14 @@ export function installDevMock() {
       case "list_trash":
         return [{ ...memos[2], id: "t1", status: "cancelled", transcript: null }];
       case "get_settings":
-        return { hotkey: "Ctrl+Alt+Space", language: "auto", captureContext: true, model: "large-v3-turbo-q8_0", vocabulary: "" };
+        return { hotkey: "Ctrl+Shift+Space", language: "auto", captureContext: true, model: "large-v3-turbo-q8_0", vocabulary: "", exportFolder: "D:\\Obsidian Vault\\Mnemo", exportAuto: true, exportAudio: false, chime: true };
+      case "create_note": {
+        const id = `n${Date.now()}`;
+        memos.unshift({ id, startedAt: Date.now(), durationMs: null, status: "done", transcript: "", language: null, engine: "typed", error: null, edited: false, audioPath: "" });
+        return id;
+      }
+      case "export_all":
+        return { written: 3, unchanged: 0, keptUserEdits: 1, failed: 0, folder: "D:/Obsidian Vault/Mnemo" };
       case "plugin:event|listen":
         return 0;
       default:

@@ -9,7 +9,7 @@ use crate::search;
 
 pub type Result<T> = rusqlite::Result<T>;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 pub const MAX_AUTO_ATTEMPTS: i64 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +66,16 @@ pub struct Memo {
     pub attempts: i64,
     pub edited_at: Option<i64>,
     pub deleted_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportRecord {
+    /// Absolute path of the .md file Mnemo wrote.
+    pub path: String,
+    /// SHA-256 of the content Mnemo wrote (to detect edits made outside Mnemo).
+    pub hash: String,
+    /// Absolute path of the copied audio, if audio is copied into the notes folder.
+    pub audio_copy: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,8 +191,23 @@ impl Store {
                 END;
                 "#,
             )?;
-            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            conn.pragma_update(None, "user_version", 1)?;
         }
+        if version < 2 {
+            // v2: remember what Mnemo last wrote for each exported note, so a note edited by
+            // the user in Obsidian is never overwritten.
+            conn.execute_batch(
+                r#"
+                CREATE TABLE IF NOT EXISTS exports(
+                    memo_id TEXT PRIMARY KEY REFERENCES memos(id) ON DELETE CASCADE,
+                    path TEXT NOT NULL,
+                    hash TEXT NOT NULL,
+                    audio_copy TEXT
+                );
+                "#,
+            )?;
+        }
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self { conn })
     }
 
@@ -200,6 +225,60 @@ impl Store {
             )?;
         }
         tx.commit()
+    }
+
+    /// A note typed in the app (no audio). Goes straight to `done`.
+    pub fn create_text_memo(&self, id: &str, started_at: i64, text: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO memos(id, started_at, audio_path, status, transcript, transcript_raw, transcript_search, engine)
+             VALUES (?1, ?2, '', 'done', ?3, ?3, ?4, 'typed')",
+            params![id, started_at, text, search::normalize(text)],
+        )?;
+        Ok(())
+    }
+
+    /// Memos started at or after `since` (unix ms), excluding Trash.
+    pub fn count_since(&self, since: i64) -> Result<i64> {
+        self.conn.query_row(
+            "SELECT COUNT(*) FROM memos WHERE started_at >= ?1 AND deleted_at IS NULL",
+            params![since],
+            |r| r.get(0),
+        )
+    }
+
+    pub fn export_record(&self, memo_id: &str) -> Result<Option<ExportRecord>> {
+        self.conn
+            .query_row(
+                "SELECT path, hash, audio_copy FROM exports WHERE memo_id=?1",
+                params![memo_id],
+                |r| Ok(ExportRecord { path: r.get(0)?, hash: r.get(1)?, audio_copy: r.get(2)? }),
+            )
+            .optional()
+    }
+
+    pub fn set_export(&self, memo_id: &str, rec: &ExportRecord) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO exports(memo_id, path, hash, audio_copy) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(memo_id) DO UPDATE SET path=excluded.path, hash=excluded.hash, audio_copy=excluded.audio_copy",
+            params![memo_id, rec.path, rec.hash, rec.audio_copy],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_export(&self, memo_id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM exports WHERE memo_id=?1", params![memo_id])?;
+        Ok(())
+    }
+
+    /// Every finished memo outside Trash, oldest first (for "export all").
+    pub fn list_done(&self) -> Result<Vec<Memo>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {MEMO_COLS} FROM memos WHERE status='done' AND deleted_at IS NULL
+               AND NOT (engine='typed' AND TRIM(COALESCE(transcript,''))='')
+             ORDER BY started_at"
+        ))?;
+        let rows = stmt.query_map([], memo_from_row)?.collect();
+        rows
     }
 
     pub fn mark_recorded(&self, id: &str, duration_ms: i64) -> Result<()> {
@@ -565,6 +644,49 @@ mod tests {
         }
         let ids: Vec<_> = s.list(10, 0).unwrap().into_iter().map(|m| m.id).collect();
         assert_eq!(ids, ["c", "b", "a"]);
+    }
+
+    #[test]
+    fn typed_notes_are_done_searchable_and_counted() {
+        let s = Store::open_in_memory().unwrap();
+        s.create_text_memo("t", 100, "Αγορά γάλα").unwrap();
+        let m = s.get("t").unwrap().unwrap();
+        assert_eq!((m.status, m.audio_path.as_str(), m.engine.as_deref()), (Status::Done, "", Some("typed")));
+        assert_eq!(s.search("γαλα", 10).unwrap().len(), 1);
+        assert_eq!(s.claim_next_job().unwrap(), None);
+        assert_eq!(s.count_since(100).unwrap(), 1);
+        assert_eq!(s.count_since(101).unwrap(), 0);
+    }
+
+    #[test]
+    fn export_records_round_trip_and_cascade() {
+        let s = Store::open_in_memory().unwrap();
+        transcribed(&s, "a", 1, "x");
+        assert_eq!(s.export_record("a").unwrap(), None);
+        let r = ExportRecord { path: "D:/v/a.md".into(), hash: "h1".into(), audio_copy: None };
+        s.set_export("a", &r).unwrap();
+        let r2 = ExportRecord { hash: "h2".into(), ..r };
+        s.set_export("a", &r2).unwrap();
+        assert_eq!(s.export_record("a").unwrap(), Some(r2));
+        assert_eq!(s.list_done().unwrap().len(), 1);
+        s.discard("a").unwrap();
+        assert_eq!(s.export_record("a").unwrap(), None);
+    }
+
+    #[test]
+    fn version_1_database_is_migrated() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("v1.db");
+        {
+            let s = Store::open(&p).unwrap();
+            transcribed(&s, "a", 1, "old memo");
+            s.conn.execute_batch("DROP TABLE exports; PRAGMA user_version = 1;").unwrap();
+        }
+        let s = Store::open(&p).unwrap();
+        assert_eq!(s.search("old", 10).unwrap().len(), 1);
+        s.set_export("a", &ExportRecord { path: "p".into(), hash: "h".into(), audio_copy: None }).unwrap();
+        let v: i64 = s.conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(v, 2);
     }
 
     #[test]

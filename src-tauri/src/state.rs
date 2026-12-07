@@ -69,6 +69,8 @@ pub struct AppState {
     pub downloading: AtomicBool,
     pub controller: Mutex<Option<Sender<Input>>>,
     pub worker: Mutex<Option<Sender<()>>>,
+    /// Serializes Markdown export so two syncs never write the same note at once.
+    pub export_lock: Mutex<()>,
 }
 
 /// Lock that survives a panic in another thread instead of poisoning the whole app.

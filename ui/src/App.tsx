@@ -96,17 +96,61 @@ export function App() {
   }, [memos, selectedId]);
 
   const groups = useMemo(() => groupByDay(memos), [memos]);
+  const lastDeleted = useRef<string | null>(null);
+  const [newNoteId, setNewNoteId] = useState<string | null>(null);
 
-  const remove = async (m: Memo) => {
-    await api.remove(m.id);
-    toast("Memo moved to Trash", {
-      label: "Undo",
-      run: async () => {
-        await api.restore(m.id);
-        setSelectedId(m.id);
-      },
-    });
-  };
+  const remove = useCallback(
+    async (m: Memo) => {
+      await api.remove(m.id);
+      lastDeleted.current = m.id;
+      toast("Memo moved to Trash", {
+        label: "Undo",
+        run: async () => {
+          await api.restore(m.id);
+          setSelectedId(m.id);
+        },
+      });
+    },
+    [toast],
+  );
+
+  const newNote = useCallback(async () => {
+    setQuery("");
+    const id = await api.createNote();
+    queryRef.current = "";
+    await reload(); // the note must be in the list before it is selected, or selection snaps away
+    setNewNoteId(id);
+    setSelectedId(id);
+  }, [reload]);
+
+  // Delete removes the selected memo, Ctrl+Z brings back the last one, Ctrl+N starts a typed note.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement).tagName;
+      const typing = tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT";
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        newNote();
+        return;
+      }
+      if (typing || document.querySelector(".modal")) return;
+      if (e.key === "Delete" && selectedId) {
+        const m = memos.find((x) => x.id === selectedId);
+        if (m) {
+          e.preventDefault();
+          remove(m);
+        }
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && lastDeleted.current) {
+        e.preventDefault();
+        const id = lastDeleted.current;
+        lastDeleted.current = null;
+        api.restore(id).then(() => setSelectedId(id));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [memos, selectedId, remove, newNote]);
 
   const modelMissing = status && !status.model.installed;
   const downloading = progress?.state === "downloading" || progress?.state === "verifying" || status?.model.downloading;
@@ -134,6 +178,9 @@ export function App() {
             </button>
           )}
         </div>
+        <button className="ghost note-btn" onClick={newNote} title="New typed note (Ctrl+N)">
+          + Note
+        </button>
         <button
           className={`record-btn ${recorder.recording ? "is-recording" : ""}`}
           onClick={() => api.toggleRecording()}
@@ -215,7 +262,7 @@ export function App() {
 
         <section className="detail">
           {selectedId ? (
-            <Detail key={selectedId} id={selectedId} onDelete={remove} toast={toast} />
+            <Detail key={selectedId} id={selectedId} onDelete={remove} toast={toast} autoFocus={selectedId === newNoteId} />
           ) : (
             <div className="detail-empty">Select a memo</div>
           )}
@@ -312,10 +359,12 @@ function Detail({
   id,
   onDelete,
   toast,
+  autoFocus,
 }: {
   id: string;
   onDelete: (m: Memo) => void;
   toast: (t: string) => void;
+  autoFocus?: boolean;
 }) {
   const [memo, setMemo] = useState<MemoDetail | null>(null);
   const [text, setText] = useState("");
@@ -325,9 +374,11 @@ function Detail({
   // What the textarea shows, and what the database is known to hold. They differ = unsaved.
   const textRef = useRef("");
   const savedRef = useRef("");
+  const loadedRef = useRef(false);
 
   const load = useCallback(async () => {
     const m = await api.get(id);
+    loadedRef.current = true;
     setMemo(m);
     const server = m?.transcript ?? "";
     if (textRef.current === savedRef.current) {
@@ -369,11 +420,15 @@ function Detail({
     return () => clearTimeout(t);
   }, [text, save]);
 
-  // Leaving this memo (switching, searching, closing) flushes any unsaved edit immediately.
+  // Leaving this memo (switching, searching, closing) flushes any unsaved edit immediately,
+  // and drops a typed note that was never written in.
   useEffect(
     () => () => {
       if (textRef.current !== savedRef.current) {
         api.updateTranscript(id, textRef.current).catch(() => {});
+      } else if (loadedRef.current && !textRef.current.trim()) {
+        // Only after the note was actually shown: React dev mode runs this cleanup right after mount.
+        api.discardEmptyNote(id).catch(() => {});
       }
     },
     [id],
@@ -385,6 +440,7 @@ function Detail({
 
   if (!memo) return null;
   const editable = memo.status === "done";
+  const typed = memo.engine === "typed";
   const lang = languageName(memo.language);
   const ctx = memo.context;
 
@@ -394,7 +450,8 @@ function Detail({
         <div>
           <h1>{timeLabel(memo.startedAt)}</h1>
           <p className="sub">
-            {fullDate(memo.startedAt)} · {duration(memo.durationMs)}
+            {fullDate(memo.startedAt)}
+            {typed ? " · Typed note" : ` · ${duration(memo.durationMs)}`}
             {lang && ` · ${lang}`}
           </p>
           {ctx && (ctx.appExe || ctx.windowTitle) && (
@@ -415,7 +472,7 @@ function Detail({
         </button>
       </header>
 
-      <div className="player">
+      {memo.audioPath && <div className="player">
         <audio ref={audioRef} controls preload="metadata" src={audioSrc(memo.audioPath)} />
         <div className="rates" role="group" aria-label="Playback speed">
           {RATES.map((r) => (
@@ -424,7 +481,7 @@ function Detail({
             </button>
           ))}
         </div>
-      </div>
+      </div>}
 
       {memo.status === "failed" && (
         <div className="callout fail">
@@ -453,7 +510,8 @@ function Detail({
               setText(e.target.value);
             }}
             onBlur={() => save(textRef.current)}
-            placeholder="No speech detected. You can type a note here."
+            placeholder={typed ? "Write your note…" : "No speech detected. You can type a note here."}
+            autoFocus={autoFocus}
             spellCheck
             lang={memo.language ?? undefined}
             aria-label="Transcript"

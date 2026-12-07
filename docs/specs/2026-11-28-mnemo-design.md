@@ -179,7 +179,14 @@ Start with Windows (autostart plugin, launches hidden). Single instance enforced
   `Ctrl+Shift+Space`, `Ctrl+Alt+M`, `Ctrl+Alt+N`, `Ctrl+Shift+F12` and tells the user.
 - Silence detection uses the loudest 100 ms window, not the whole-clip average.
 - Trash view restores deleted and Esc-cancelled memos (cancelled ones get transcribed on restore).
-- Not built yet: start/stop chime.
+- v0.2: Markdown export (hash-guarded, never overwrites user edits), typed notes, chime, tray
+  "today" count, Delete / Ctrl+Z / Ctrl+N, CPU build script.
+- CPU build is impractical for now: whisper.cpp compiled with MSVC took 272-308 s for a 9.2 s clip
+  on an i5-9400F (AVX2 on, Release, greedy decoding). Next step: build ggml with clang-cl.
+- Export rules: a note whose file no longer matches what Mnemo wrote (edited, renamed, moved or deleted
+  in the vault) is the user's; Mnemo never rewrites, resurrects or deletes it, nor the audio it embeds.
+  Changing the export folder or turning audio copies off leaves the old files where they are (by design:
+  Mnemo never deletes vault files it is no longer tracking).
 
 ## 15. Open items
 

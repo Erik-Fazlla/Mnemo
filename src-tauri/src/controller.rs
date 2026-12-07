@@ -94,6 +94,10 @@ fn start(app: &AppHandle, mode: &'static str) -> anyhow::Result<()> {
 
     // The row exists before the first audio byte, so a crash can never lose the memo.
     lock(&st.store).create_memo(&id, started_at, &rel, ctx.as_ref())?;
+    // Chime first, so the microphone hears as little of it as possible.
+    if lock(&st.settings).chime {
+        crate::sound::play_start();
+    }
     st.recorder_failed.store(false, Ordering::SeqCst);
     let recorder = match Recorder::start(abs.clone(), st.level.clone(), st.recorder_failed.clone()) {
         Ok(r) => r,
@@ -132,6 +136,9 @@ fn stop(app: &AppHandle, cancel: bool) {
     emit_state(app, false, "hold");
 
     let result = active.recorder.stop();
+    if !cancel && lock(&st.settings).chime {
+        crate::sound::play_stop();
+    }
     let store = lock(&st.store);
     match result {
         Ok(ms) if ms < MIN_RECORDING_MS => {

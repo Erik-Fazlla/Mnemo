@@ -36,7 +36,8 @@ pub struct Whisper {
 impl Whisper {
     pub fn load(path: &std::path::Path, model_id: &str) -> Result<Self> {
         let p = path.to_str().ok_or_else(|| anyhow!("model path is not valid UTF-8"))?;
-        let gpu_built = cfg!(feature = "cuda");
+        // MNEMO_FORCE_CPU=1 runs the CPU path on a GPU build (diagnostics, or a busy GPU).
+        let gpu_built = cfg!(feature = "cuda") && std::env::var_os("MNEMO_FORCE_CPU").is_none();
         let mut params = WhisperContextParameters::default();
         params.use_gpu(gpu_built);
         match WhisperContext::new_with_params(p, params) {
@@ -107,7 +108,13 @@ impl Transcriber for Whisper {
         } else {
             audio
         };
-        let first = self.run(audio, opts, SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 }, 0.0)?;
+        // Beam search is cheap on the GPU; on the CPU greedy decoding is several times faster.
+        let strategy = if self.gpu {
+            SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 }
+        } else {
+            SamplingStrategy::Greedy { best_of: 1 }
+        };
+        let first = self.run(audio, opts, strategy, 0.0)?;
         if !has_repetition_loop(&first.text) {
             return Ok(first);
         }

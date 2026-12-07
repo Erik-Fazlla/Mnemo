@@ -1,17 +1,20 @@
 {
   "name": "mnemo",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit -p ui && vite build",
     "test": "vitest run",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "build:gpu": "tauri build --features cuda",
+    "build:cpu": "tauri build && node scripts/rename-cpu-installer.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-autostart": "^2.7.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

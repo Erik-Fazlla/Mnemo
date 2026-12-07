@@ -1,10 +1,12 @@
 mod commands;
 mod context;
 mod controller;
+mod exporter;
 mod model;
 mod recorder;
 mod selftest;
 mod settings;
+mod sound;
 mod state;
 mod transcriber;
 mod tray;
@@ -93,6 +95,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         downloading: AtomicBool::new(false),
         controller: Mutex::new(None),
         worker: Mutex::new(None),
+        export_lock: Mutex::new(()),
     });
 
     let handle = app.handle().clone();
@@ -112,6 +115,19 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if !hidden || !model_ready {
         show_main(&handle);
     }
+    // Catch up on notes missed while the app was closed mid-export (unchanged notes are skipped).
+    let auto_export = {
+        let s = state::lock(&st.settings);
+        s.export_auto && !s.export_folder.trim().is_empty()
+    };
+    if auto_export {
+        let h = handle.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = exporter::sync_all(&h.state::<AppState>()) {
+                log::warn!("startup export: {e:#}");
+            }
+        });
+    }
     selftest::maybe_spawn(&handle);
     Ok(())
 }
@@ -119,6 +135,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| controller::on_shortcut(app, shortcut, event.state))
@@ -144,6 +161,9 @@ pub fn run() {
             commands::delete_memo,
             commands::restore_memo,
             commands::list_trash,
+            commands::export_all,
+            commands::create_note,
+            commands::discard_empty_note,
             commands::retry_memo,
             commands::toggle_recording,
             commands::get_status,

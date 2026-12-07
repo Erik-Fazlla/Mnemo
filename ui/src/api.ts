@@ -42,6 +42,18 @@ export interface Settings {
   captureContext: boolean;
   model: string;
   vocabulary: string;
+  exportFolder: string;
+  exportAuto: boolean;
+  exportAudio: boolean;
+  chime: boolean;
+}
+
+export interface ExportSummary {
+  written: number;
+  unchanged: number;
+  keptUserEdits: number;
+  failed: number;
+  folder: string;
 }
 
 export interface ModelProgress {
@@ -67,6 +79,9 @@ export const api = {
   remove: (id: string) => invoke<void>("delete_memo", { id }),
   restore: (id: string) => invoke<void>("restore_memo", { id }),
   trash: () => invoke<Memo[]>("list_trash"),
+  exportAll: () => invoke<ExportSummary>("export_all"),
+  createNote: () => invoke<string>("create_note"),
+  discardEmptyNote: (id: string) => invoke<void>("discard_empty_note", { id }),
   retry: (id: string) => invoke<void>("retry_memo", { id }),
   toggleRecording: () => invoke<void>("toggle_recording"),
   status: () => invoke<AppStatus>("get_status"),

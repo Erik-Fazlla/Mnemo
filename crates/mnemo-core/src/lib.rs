@@ -1,5 +1,6 @@
 //! Mnemo core logic, kept free of UI and OS hooks so it can be unit-tested.
 
+pub mod export;
 pub mod hotkey;
 pub mod resample;
 pub mod search;

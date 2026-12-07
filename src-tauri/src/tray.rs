@@ -84,15 +84,24 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
 pub fn set(app: &AppHandle, state: TrayState) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
     let _ = tray.set_icon(Some(icon(state)));
+    let today = today_count(app);
     let tip = match state {
-        TrayState::Idle => "Mnemo",
-        TrayState::Recording => "Mnemo: recording",
-        TrayState::Transcribing => "Mnemo: transcribing",
+        TrayState::Idle => format!("Mnemo · {today} today"),
+        TrayState::Recording => "Mnemo: recording".to_string(),
+        TrayState::Transcribing => format!("Mnemo: transcribing · {today} today"),
     };
     let _ = tray.set_tooltip(Some(tip));
     if let Some(m) = app.try_state::<TrayMenu>() {
         let _ = m.record.set_text(if state == TrayState::Recording { "Stop recording" } else { "Start recording" });
     }
+}
+
+fn today_count(app: &AppHandle) -> String {
+    use chrono::{Local, TimeZone};
+    let midnight = Local::now().date_naive().and_hms_opt(0, 0, 0).and_then(|d| Local.from_local_datetime(&d).single());
+    let since = midnight.map(|m| m.timestamp_millis()).unwrap_or(0);
+    let n = lock(&app.state::<AppState>().store).count_since(since).unwrap_or(0);
+    if n == 1 { "1 memo".into() } else { format!("{n} memos") }
 }
 
 /// Pick the icon from current state: recording beats transcribing beats idle.

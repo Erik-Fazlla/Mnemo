@@ -6,7 +6,7 @@ Press a global hotkey from any app, speak, and Mnemo saves the audio first, tran
 GPU (Greek and English, including both mixed), and files it in a searchable library with the date and time.
 No account, no cloud, no subscription.
 
-> Status: v0.1, first working desktop app. Not yet tested with a real microphone session by its author.
+> Status: v0.2. Works end to end on an NVIDIA GPU (self-tested); not yet used day-to-day with a real microphone by its author.
 
 ## How it works
 
@@ -15,6 +15,11 @@ No account, no cloud, no subscription.
 - Audio is written to disk before anything else, so a thought survives a failed transcription or a crash.
 - Library: list by day, playback, edit the text (the original transcript is kept), delete to Trash, and
   search that ignores accents and case (`σκεψη` finds `Σκέψη`).
+- Typed notes too (`Ctrl+N`), for when you can't talk.
+- **Export to Obsidian / Markdown:** one note per memo (date, length, the app you were in, transcript,
+  audio link or embedded copy), kept in sync automatically. Notes you edit in Obsidian are never
+  overwritten or deleted.
+- Short start/stop sound, a "today" count in the tray tooltip, `Delete` / `Ctrl+Z` in the list.
 - Runs quietly in the tray and can start with Windows.
 
 ## Stack
@@ -52,7 +57,8 @@ cargo test --workspace          # Rust unit tests
 npm test                        # UI unit tests
 npm run dev                     # UI in a browser with a mocked backend
 npm run tauri dev -- --features cuda      # run the app (drop --features cuda for CPU-only)
-npm run tauri build -- --features cuda    # installer in target/release/bundle/nsis
+npm run build:gpu               # NVIDIA installer in target/release/bundle/nsis
+npm run build:cpu               # CPU-only installer (experimental: ~30x slower than real time with MSVC)
 ```
 
 Unattended end-to-end check: `MNEMO_SELFTEST=1` records ~4 s from the microphone, waits for the
