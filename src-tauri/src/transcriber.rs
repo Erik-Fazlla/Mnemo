@@ -3,7 +3,7 @@
 use anyhow::{anyhow, Result};
 use mnemo_core::resample::max_window_rms;
 use mnemo_core::text::{collapse_repeats, has_repetition_loop};
-use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Transcript {
@@ -27,10 +27,33 @@ pub trait Transcriber: Send {
 /// ("Thank you.") on silence. Quiet speech on a laptop mic is ~0.01+.
 const SILENCE_RMS: f32 = 0.002;
 
+/// Encoder context for a clip on the CPU. Whisper always pads to 30 s (1500 frames, 50 per
+/// second); encoding only the real length (+ margin) is the single biggest CPU speed-up
+/// (9 s clip on an i5-9400F: 24 s -> 8 s). Only for clips that fit in one 30 s window.
+pub fn cpu_audio_ctx(samples: usize) -> i32 {
+    let secs = samples as f32 / 16_000.0;
+    if secs > 28.0 {
+        return 0; // multi-window audio: use the full context
+    }
+    let frames = (secs * 50.0).ceil() as i32 + 64; // ~1.3 s margin
+    (((frames + 63) / 64) * 64).clamp(256, 1500)
+}
+
+/// Pick between Greek and English from whisper's language probabilities.
+fn el_or_en(probs: &[f32]) -> Option<&'static str> {
+    let p = |code: &str| whisper_rs::get_lang_id(code).and_then(|i| probs.get(i as usize).copied());
+    match (p("el"), p("en")) {
+        (Some(el), Some(en)) => Some(if en > el { "en" } else { "el" }),
+        _ => None,
+    }
+}
+
 pub struct Whisper {
     ctx: WhisperContext,
     model_id: String,
     gpu: bool,
+    /// CPU path: language of the previous memo, tried first (usually right, saving a pass).
+    last_lang: &'static str,
 }
 
 impl Whisper {
@@ -40,25 +63,39 @@ impl Whisper {
         let gpu_built = cfg!(feature = "cuda") && std::env::var_os("MNEMO_FORCE_CPU").is_none();
         let mut params = WhisperContextParameters::default();
         params.use_gpu(gpu_built);
+        let make = |ctx, gpu| Self { ctx, model_id: model_id.into(), gpu, last_lang: "el" };
         match WhisperContext::new_with_params(p, params) {
-            Ok(ctx) => Ok(Self { ctx, model_id: model_id.into(), gpu: gpu_built }),
+            Ok(ctx) => Ok(make(ctx, gpu_built)),
             Err(e) if gpu_built => {
                 log::warn!("GPU model load failed ({e:?}), falling back to CPU");
                 let mut cpu = WhisperContextParameters::default();
                 cpu.use_gpu(false);
                 let ctx = WhisperContext::new_with_params(p, cpu).map_err(|e| anyhow!("load model: {e:?}"))?;
-                Ok(Self { ctx, model_id: model_id.into(), gpu: false })
+                Ok(make(ctx, false))
             }
             Err(e) => Err(anyhow!("load model: {e:?}")),
         }
     }
 
-    fn run(&self, audio: &[f32], opts: &Options, strategy: SamplingStrategy, temperature: f32) -> Result<Transcript> {
+    fn threads() -> i32 {
+        std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8) as i32
+    }
+
+    /// One whisper pass. Returns the state too, so the caller can run language detection on it
+    /// (which then reuses the reduced encoder context set by this pass).
+    fn run(
+        &self,
+        audio: &[f32],
+        language: &str,
+        vocabulary: &str,
+        audio_ctx: i32,
+        strategy: SamplingStrategy,
+        temperature: f32,
+    ) -> Result<(Transcript, WhisperState)> {
         let mut state = self.ctx.create_state().map_err(|e| anyhow!("create state: {e:?}"))?;
         let mut p = FullParams::new(strategy);
-        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8) as i32;
-        p.set_n_threads(threads);
-        p.set_language(Some(opts.language));
+        p.set_n_threads(Self::threads());
+        p.set_language(Some(language));
         p.set_translate(false);
         p.set_no_context(true);
         p.set_suppress_blank(true);
@@ -67,16 +104,17 @@ impl Whisper {
         p.set_print_special(false);
         p.set_print_timestamps(false);
         p.set_temperature(temperature);
-        if !opts.vocabulary.trim().is_empty() {
-            p.set_initial_prompt(opts.vocabulary.trim());
+        if audio_ctx > 0 {
+            p.set_audio_ctx(audio_ctx);
+        }
+        if !vocabulary.trim().is_empty() {
+            p.set_initial_prompt(vocabulary.trim());
         }
         state.full(p, audio).map_err(|e| anyhow!("transcribe: {e:?}"))?;
         let n = state.full_n_segments().map_err(|e| anyhow!("{e:?}"))?;
         let mut parts = Vec::with_capacity(n as usize);
         for i in 0..n {
-            let seg = state
-                .full_get_segment_text_lossy(i)
-                .map_err(|e| anyhow!("segment {i}: {e:?}"))?;
+            let seg = state.full_get_segment_text_lossy(i).map_err(|e| anyhow!("segment {i}: {e:?}"))?;
             let seg = seg.trim();
             if !seg.is_empty() {
                 parts.push(seg.to_string());
@@ -87,7 +125,31 @@ impl Whisper {
             .ok()
             .and_then(whisper_rs::get_lang_str)
             .map(str::to_string);
-        Ok(Transcript { text: parts.join(" "), language })
+        Ok((Transcript { text: parts.join(" "), language }, state))
+    }
+
+    /// CPU: short encoder context, and no separate full-size language-detection pass.
+    /// Transcribe in the last-used language, detect el/en on the same (cheap) state, and redo
+    /// the pass only when the memo turns out to be in the other language.
+    fn run_cpu_fast(&mut self, audio: &[f32], opts: &Options, ctx_n: i32, strategy: SamplingStrategy) -> Result<Transcript> {
+        if opts.language != "auto" {
+            return Ok(self.run(audio, opts.language, opts.vocabulary, ctx_n, strategy, 0.0)?.0);
+        }
+        let first_lang = self.last_lang;
+        let (mut tr, state) = self.run(audio, first_lang, opts.vocabulary, ctx_n, strategy.clone(), 0.0)?;
+        let detected = state
+            .lang_detect(0, Self::threads() as usize)
+            .ok()
+            .and_then(|(_, probs)| el_or_en(&probs))
+            .unwrap_or(first_lang);
+        drop(state);
+        if detected != first_lang {
+            log::info!("language looks like {detected}, not {first_lang}; transcribing again");
+            tr = self.run(audio, detected, opts.vocabulary, ctx_n, strategy, 0.0)?.0;
+        }
+        self.last_lang = detected;
+        tr.language = Some(detected.to_string());
+        Ok(tr)
     }
 }
 
@@ -108,19 +170,38 @@ impl Transcriber for Whisper {
         } else {
             audio
         };
-        // Beam search is cheap on the GPU; on the CPU greedy decoding is several times faster.
-        let strategy = if self.gpu {
-            SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 }
+        let cpu_ctx = if self.gpu { 0 } else { cpu_audio_ctx(audio.len()) };
+        let first = if self.gpu {
+            // Beam search and full context are cheap on the GPU.
+            let s = SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 };
+            self.run(audio, opts.language, opts.vocabulary, 0, s, 0.0)?.0
+        } else if cpu_ctx > 0 {
+            self.run_cpu_fast(audio, opts, cpu_ctx, SamplingStrategy::Greedy { best_of: 1 })?
         } else {
-            SamplingStrategy::Greedy { best_of: 1 }
+            self.run(audio, opts.language, opts.vocabulary, 0, SamplingStrategy::Greedy { best_of: 1 }, 0.0)?.0
         };
-        let first = self.run(audio, opts, strategy, 0.0)?;
         if !has_repetition_loop(&first.text) {
             return Ok(first);
         }
-        log::warn!("repetition loop detected, retrying with sampling");
-        let second = self.run(audio, opts, SamplingStrategy::Greedy { best_of: 5 }, 0.4)?;
+        log::warn!("repetition loop detected, retrying with sampling at full context");
+        let lang = first.language.clone();
+        let lang_param = if opts.language == "auto" { lang.as_deref().unwrap_or("auto") } else { opts.language };
+        let (second, _) = self.run(audio, lang_param, opts.vocabulary, 0, SamplingStrategy::Greedy { best_of: 5 }, 0.4)?;
         let pick = if has_repetition_loop(&second.text) { first } else { second };
         Ok(Transcript { text: collapse_repeats(&pick.text), language: pick.language })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cpu_audio_ctx;
+
+    #[test]
+    fn audio_ctx_scales_with_length_and_falls_back_for_long_audio() {
+        assert_eq!(cpu_audio_ctx(16_000), 256); // 1 s -> minimum
+        assert_eq!(cpu_audio_ctx(147_000), 576); // 9.2 s -> 460+64 = 524 frames, rounded up to 576
+        assert_eq!(cpu_audio_ctx(16_000 * 28), 1472);
+        assert_eq!(cpu_audio_ctx(16_000 * 29), 0);
+        assert_eq!(cpu_audio_ctx(16_000 * 120), 0);
     }
 }

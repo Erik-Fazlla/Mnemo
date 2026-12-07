@@ -181,8 +181,11 @@ Start with Windows (autostart plugin, launches hidden). Single instance enforced
 - Trash view restores deleted and Esc-cancelled memos (cancelled ones get transcribed on restore).
 - v0.2: Markdown export (hash-guarded, never overwrites user edits), typed notes, chime, tray
   "today" count, Delete / Ctrl+Z / Ctrl+N, CPU build script.
-- CPU build is impractical for now: whisper.cpp compiled with MSVC took 272-308 s for a 9.2 s clip
-  on an i5-9400F (AVX2 on, Release, greedy decoding). Next step: build ggml with clang-cl.
+- CPU speed (i5-9400F, 9.2 s Greek clip): MSVC build 308 s → clang-cl 130 s → + no separate
+  full-size language-detection pass 24 s → + encoder context sized to the clip (`audio_ctx`) **11 s**.
+  CPU path: greedy decoding; transcribe in the last-used language, detect el vs en on the same
+  reduced-context state, re-run only if it differs (English 7.9 s clip: 15 s). Clips over 28 s use
+  the full context. Small accuracy cost from `audio_ctx` (one inserted word on the test clip).
 - Export rules: a note whose file no longer matches what Mnemo wrote (edited, renamed, moved or deleted
   in the vault) is the user's; Mnemo never rewrites, resurrects or deletes it, nor the audio it embeds.
   Changing the export folder or turning audio copies off leaves the old files where they are (by design:

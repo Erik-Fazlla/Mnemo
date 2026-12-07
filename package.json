@@ -9,7 +9,7 @@
     "test": "vitest run",
     "tauri": "tauri",
     "build:gpu": "tauri build --features cuda",
-    "build:cpu": "tauri build && node scripts/rename-cpu-installer.mjs"
+    "build:cpu": "scripts\\cpu-env.cmd && tauri build && node scripts/rename-cpu-installer.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",

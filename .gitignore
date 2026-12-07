@@ -17,3 +17,6 @@ dist/
 .cargo/
 ui/dist/
 src-tauri/gen/
+
+# CPU (clang-cl) build output
+target-cpu/

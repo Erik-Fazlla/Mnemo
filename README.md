@@ -40,7 +40,8 @@ Tauri 2 · Rust · React + TypeScript · SQLite + FTS5 · whisper.cpp (Whisper l
 ## Development
 
 Requirements: Rust (MSVC), Visual Studio 2022 Build Tools (C++ workload, includes CMake), Node 20+,
-libclang (for `whisper-rs` bindings), and for GPU builds the CUDA Toolkit 12.x.
+libclang (for `whisper-rs` bindings), for GPU builds the CUDA Toolkit 12.x, and for CPU builds the
+VS "C++ Clang tools for Windows" component (whisper.cpp built with MSVC is ~10x slower).
 Point cargo at them in a git-ignored `.cargo/config.toml`:
 
 ```toml
@@ -58,7 +59,7 @@ npm test                        # UI unit tests
 npm run dev                     # UI in a browser with a mocked backend
 npm run tauri dev -- --features cuda      # run the app (drop --features cuda for CPU-only)
 npm run build:gpu               # NVIDIA installer in target/release/bundle/nsis
-npm run build:cpu               # CPU-only installer (experimental: ~30x slower than real time with MSVC)
+npm run build:cpu               # CPU-only installer (clang-cl via scripts/cpu-env.cmd) in target-cpu/release/bundle/nsis
 ```
 
 Unattended end-to-end check: `MNEMO_SELFTEST=1` records ~4 s from the microphone, waits for the
