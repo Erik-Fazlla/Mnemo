@@ -1,0 +1,79 @@
+import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+
+export type MemoStatus = "recording" | "recorded" | "transcribing" | "done" | "failed" | "cancelled";
+
+export interface Memo {
+  id: string;
+  startedAt: number;
+  durationMs: number | null;
+  status: MemoStatus;
+  transcript: string | null;
+  language: string | null;
+  engine: string | null;
+  error: string | null;
+  edited: boolean;
+  audioPath: string;
+}
+
+export interface MemoDetail extends Memo {
+  transcriptRaw: string | null;
+  context: { appExe: string | null; windowTitle: string | null } | null;
+}
+
+export interface ModelInfo {
+  id: string;
+  label: string;
+  file: string;
+  size: number;
+}
+
+export interface AppStatus {
+  recording: boolean;
+  transcribing: string | null;
+  queue: number;
+  model: { selected: ModelInfo; installed: boolean; downloading: boolean; options: ModelInfo[]; gpu: boolean };
+  hotkey: string;
+  dataDir: string;
+}
+
+export interface Settings {
+  hotkey: string;
+  language: "auto" | "el" | "en";
+  captureContext: boolean;
+  model: string;
+  vocabulary: string;
+}
+
+export interface ModelProgress {
+  id: string;
+  state: "downloading" | "verifying" | "ready" | "error";
+  downloaded: number;
+  total: number;
+  error: string | null;
+}
+
+export interface RecorderEvent {
+  recording: boolean;
+  mode: "hold" | "toggle";
+  startedAt: number | null;
+}
+
+export const api = {
+  list: () => invoke<Memo[]>("list_memos", {}),
+  search: (query: string) => invoke<Memo[]>("search_memos", { query }),
+  get: (id: string) => invoke<MemoDetail | null>("get_memo", { id }),
+  updateTranscript: (id: string, text: string) => invoke<void>("update_transcript", { id, text }),
+  revertTranscript: (id: string) => invoke<void>("revert_transcript", { id }),
+  remove: (id: string) => invoke<void>("delete_memo", { id }),
+  restore: (id: string) => invoke<void>("restore_memo", { id }),
+  trash: () => invoke<Memo[]>("list_trash"),
+  retry: (id: string) => invoke<void>("retry_memo", { id }),
+  toggleRecording: () => invoke<void>("toggle_recording"),
+  status: () => invoke<AppStatus>("get_status"),
+  settings: () => invoke<Settings>("get_settings"),
+  saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { settings }),
+  downloadModel: () => invoke<void>("download_model"),
+  openDataFolder: () => invoke<void>("open_data_folder"),
+};
+
+export const audioSrc = (path: string) => convertFileSrc(path);

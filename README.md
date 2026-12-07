@@ -6,10 +6,9 @@ Press a global hotkey from any app, speak, and Mnemo saves the audio first, tran
 GPU (Greek and English, including both mixed), and files it in a searchable library with the date and time.
 No account, no cloud, no subscription.
 
-> Status: early development. The core library (storage, crash recovery, search, hotkey logic) is built and
-> tested; the desktop app is next.
+> Status: v0.1, first working desktop app. Not yet tested with a real microphone session by its author.
 
-## How it will work
+## How it works
 
 - **Hold** the hotkey to record while held, or **tap** it to start and tap again to stop.
 - A small overlay and a red tray icon show it is recording.
@@ -26,16 +25,41 @@ Tauri 2 · Rust · React + TypeScript · SQLite + FTS5 · whisper.cpp (Whisper l
 
 | Path | What |
 |---|---|
-| `crates/mnemo-core` | Core logic: hotkey state machine, WAV writer/repair, SQLite store, search normalization |
+| `crates/mnemo-core` | Core logic: hotkey state machine, WAV writer/repair, resampler, SQLite store, search, loop guard |
+| `src-tauri` | Desktop app: recorder, hotkey, tray, overlay, transcription worker, model download |
+| `ui` | React UI: library window and recording overlay |
 | `docs/specs/` | Design spec |
 | `docs/spike-results-*.md` | Speech-to-text engine comparison |
 | `spike/` | Throwaway Python benchmark: Whisper vs Parakeet on Greek/English audio |
 
 ## Development
 
-```powershell
-cargo test
+Requirements: Rust (MSVC), Visual Studio 2022 Build Tools (C++ workload, includes CMake), Node 20+,
+libclang (for `whisper-rs` bindings), and for GPU builds the CUDA Toolkit 12.x.
+Point cargo at them in a git-ignored `.cargo/config.toml`:
+
+```toml
+[env]
+CMAKE = "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe"
+LIBCLANG_PATH = "<folder containing libclang.dll>"   # e.g. from `pip install libclang`
+CUDA_PATH = "C:\\Program Files\\NVIDIA GPU Computing Toolkit\\CUDA\\v12.9"
+CUDAARCHS = "75"                                      # your GPU's compute capability
 ```
+
+```powershell
+npm install
+cargo test --workspace          # Rust unit tests
+npm test                        # UI unit tests
+npm run dev                     # UI in a browser with a mocked backend
+npm run tauri dev -- --features cuda      # run the app (drop --features cuda for CPU-only)
+npm run tauri build -- --features cuda    # installer in target/release/bundle/nsis
+```
+
+Unattended end-to-end check: `MNEMO_SELFTEST=1` records ~4 s from the microphone, waits for the
+transcript and writes `selftest.json` to the data folder; add `MNEMO_SELFTEST_WAV=<16 kHz mono wav>` to
+transcribe a file instead.
+
+Data lives in `%APPDATA%\com.erikfazlla.mnemo` (database, audio, model, settings, log).
 
 ## License
 

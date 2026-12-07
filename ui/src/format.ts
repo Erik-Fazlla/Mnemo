@@ -1,0 +1,110 @@
+import type { Memo } from "./api";
+
+const DAY = 86_400_000;
+
+function startOfDay(ts: number): number {
+  const d = new Date(ts);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+/** "Today", "Yesterday", weekday within the last week, else "5 Dec 2026". */
+export function dayLabel(ts: number, now = Date.now()): string {
+  const diff = Math.round((startOfDay(now) - startOfDay(ts)) / DAY);
+  if (diff === 0) return "Today";
+  if (diff === 1) return "Yesterday";
+  if (diff > 1 && diff < 7) return new Date(ts).toLocaleDateString("en-GB", { weekday: "long" });
+  const sameYear = new Date(ts).getFullYear() === new Date(now).getFullYear();
+  return new Date(ts).toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+    ...(sameYear ? {} : { year: "numeric" }),
+  });
+}
+
+export function timeLabel(ts: number): string {
+  return new Date(ts).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+}
+
+export function fullDate(ts: number): string {
+  return new Date(ts).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+}
+
+export function duration(ms: number | null | undefined): string {
+  if (ms == null) return "–";
+  const s = Math.round(ms / 1000);
+  const m = Math.floor(s / 60);
+  return `${m}:${String(s % 60).padStart(2, "0")}`;
+}
+
+export function bytes(n: number): string {
+  if (n >= 1e9) return `${(n / 1e9).toFixed(1)} GB`;
+  if (n >= 1e6) return `${Math.round(n / 1e6)} MB`;
+  return `${Math.round(n / 1e3)} KB`;
+}
+
+export interface DayGroup {
+  key: string;
+  label: string;
+  memos: Memo[];
+}
+
+/** Group newest-first memos by local calendar day, keeping order. */
+export function groupByDay(memos: Memo[], now = Date.now()): DayGroup[] {
+  const groups: DayGroup[] = [];
+  for (const m of memos) {
+    const key = String(startOfDay(m.startedAt));
+    let g = groups[groups.length - 1];
+    if (!g || g.key !== key) {
+      g = { key, label: dayLabel(m.startedAt, now), memos: [] };
+      groups.push(g);
+    }
+    g.memos.push(m);
+  }
+  return groups;
+}
+
+/** Same normalization as the Rust search index: lowercase, strip accents, final sigma → sigma. */
+export function normalize(s: string): string {
+  return s
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/ς/g, "σ")
+    .normalize("NFC");
+}
+
+export interface Piece {
+  text: string;
+  hit: boolean;
+}
+
+/** Split `text` into pieces, marking words that start with any query term (accent/case-insensitive). */
+export function highlight(text: string, query: string): Piece[] {
+  const terms = normalize(query)
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+  if (!terms.length || !text) return [{ text, hit: false }];
+  const pieces: Piece[] = [];
+  const re = /[\p{L}\p{N}]+|[^\p{L}\p{N}]+/gu;
+  for (const m of text.matchAll(re)) {
+    const w = m[0];
+    const n = normalize(w);
+    const hit = /[\p{L}\p{N}]/u.test(w) && terms.some((t) => n.startsWith(t));
+    const last = pieces[pieces.length - 1];
+    if (last && last.hit === hit) last.text += w;
+    else pieces.push({ text: w, hit });
+  }
+  return pieces;
+}
+
+/** First ~140 chars of the transcript for the list. */
+export function preview(m: Memo): string {
+  const t = (m.transcript ?? "").replace(/\s+/g, " ").trim();
+  return t.length > 140 ? `${t.slice(0, 140).trimEnd()}…` : t;
+}
+
+export function languageName(code: string | null): string | null {
+  if (!code) return null;
+  return ({ el: "Greek", en: "English" } as Record<string, string>)[code] ?? code.toUpperCase();
+}

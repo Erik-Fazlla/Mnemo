@@ -1,6 +1,10 @@
 [workspace]
 resolver = "2"
-members = ["crates/mnemo-core"]
+members = ["crates/mnemo-core", "src-tauri"]
+
+[profile.dev.package."*"]
+# Keep dependencies (whisper.cpp, audio) fast in debug builds.
+opt-level = 2
 
 [workspace.package]
 edition = "2021"

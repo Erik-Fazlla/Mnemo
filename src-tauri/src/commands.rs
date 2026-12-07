@@ -1,0 +1,229 @@
+//! Commands the UI calls. Errors are returned as plain strings for display.
+
+use crate::model::{self, ModelInfo};
+use crate::settings::Settings;
+use crate::state::{lock, now_ms, AppState, Input};
+use mnemo_core::store::{Context, Memo};
+use serde::Serialize;
+use std::sync::atomic::Ordering;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+type CmdResult<T> = Result<T, String>;
+
+fn err<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoDto {
+    pub id: String,
+    pub started_at: i64,
+    pub duration_ms: Option<i64>,
+    pub status: &'static str,
+    pub transcript: Option<String>,
+    pub language: Option<String>,
+    pub engine: Option<String>,
+    pub error: Option<String>,
+    pub edited: bool,
+    pub audio_path: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoDetail {
+    #[serde(flatten)]
+    pub memo: MemoDto,
+    pub transcript_raw: Option<String>,
+    pub context: Option<ContextDto>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextDto {
+    pub app_exe: Option<String>,
+    pub window_title: Option<String>,
+}
+
+impl From<Context> for ContextDto {
+    fn from(c: Context) -> Self {
+        Self { app_exe: c.app_exe, window_title: c.window_title }
+    }
+}
+
+fn dto(st: &AppState, m: Memo) -> MemoDto {
+    MemoDto {
+        audio_path: st.paths.resolve(&m.audio_path).to_string_lossy().into_owned(),
+        id: m.id,
+        started_at: m.started_at,
+        duration_ms: m.duration_ms,
+        status: m.status.as_str(),
+        transcript: m.transcript,
+        language: m.language,
+        engine: m.engine,
+        error: m.error,
+        edited: m.edited_at.is_some(),
+    }
+}
+
+#[tauri::command]
+pub fn list_memos(st: State<AppState>, limit: Option<i64>, offset: Option<i64>) -> CmdResult<Vec<MemoDto>> {
+    let rows = lock(&st.store).list(limit.unwrap_or(500), offset.unwrap_or(0)).map_err(err)?;
+    Ok(rows.into_iter().map(|m| dto(&st, m)).collect())
+}
+
+#[tauri::command]
+pub fn search_memos(st: State<AppState>, query: String) -> CmdResult<Vec<MemoDto>> {
+    let rows = lock(&st.store).search(&query, 500).map_err(err)?;
+    Ok(rows.into_iter().map(|m| dto(&st, m)).collect())
+}
+
+#[tauri::command]
+pub fn get_memo(st: State<AppState>, id: String) -> CmdResult<Option<MemoDetail>> {
+    let store = lock(&st.store);
+    let Some(m) = store.get(&id).map_err(err)? else { return Ok(None) };
+    let context = store.context(&id).map_err(err)?.map(ContextDto::from);
+    let transcript_raw = m.transcript_raw.clone();
+    drop(store);
+    Ok(Some(MemoDetail { memo: dto(&st, m), transcript_raw, context }))
+}
+
+#[tauri::command]
+pub fn update_transcript(app: AppHandle, st: State<AppState>, id: String, text: String) -> CmdResult<()> {
+    lock(&st.store).edit_transcript(&id, &text, now_ms()).map_err(err)?;
+    let _ = app.emit("memos-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn revert_transcript(app: AppHandle, st: State<AppState>, id: String) -> CmdResult<()> {
+    lock(&st.store).revert_transcript(&id).map_err(err)?;
+    let _ = app.emit("memos-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_memo(app: AppHandle, st: State<AppState>, id: String) -> CmdResult<()> {
+    lock(&st.store).soft_delete(&id, now_ms()).map_err(err)?;
+    let _ = app.emit("memos-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn list_trash(st: State<AppState>) -> CmdResult<Vec<MemoDto>> {
+    let rows = lock(&st.store).list_trash(500).map_err(err)?;
+    Ok(rows.into_iter().map(|m| dto(&st, m)).collect())
+}
+
+#[tauri::command]
+pub fn restore_memo(app: AppHandle, st: State<AppState>, id: String) -> CmdResult<()> {
+    lock(&st.store).restore(&id).map_err(err)?;
+    st.wake_worker();
+    let _ = app.emit("memos-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn retry_memo(app: AppHandle, st: State<AppState>, id: String) -> CmdResult<()> {
+    lock(&st.store).retry(&id).map_err(err)?;
+    st.wake_worker();
+    let _ = app.emit("memos-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn toggle_recording(st: State<AppState>) {
+    st.send(Input::Toggle);
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelStatus {
+    pub selected: &'static ModelInfo,
+    pub installed: bool,
+    pub downloading: bool,
+    pub options: &'static [ModelInfo],
+    pub gpu: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status_ {
+    pub recording: bool,
+    pub transcribing: Option<String>,
+    pub queue: i64,
+    pub model: ModelStatus,
+    pub hotkey: String,
+    pub data_dir: String,
+}
+
+#[tauri::command]
+pub fn get_status(st: State<AppState>) -> CmdResult<Status_> {
+    let settings = lock(&st.settings).clone();
+    let selected = model::find(&settings.model).unwrap_or(&model::MODELS[0]);
+    Ok(Status_ {
+        recording: st.recording.load(Ordering::SeqCst),
+        transcribing: lock(&st.transcribing).clone(),
+        queue: lock(&st.store).queue_len().map_err(err)?,
+        model: ModelStatus {
+            selected,
+            installed: model::is_installed(&st.paths.models, selected),
+            downloading: st.downloading.load(Ordering::SeqCst),
+            options: model::MODELS,
+            gpu: cfg!(feature = "cuda"),
+        },
+        hotkey: settings.hotkey,
+        data_dir: st.paths.data.to_string_lossy().into_owned(),
+    })
+}
+
+#[tauri::command]
+pub fn get_settings(st: State<AppState>) -> Settings {
+    lock(&st.settings).clone()
+}
+
+#[tauri::command]
+pub fn save_settings(app: AppHandle, st: State<AppState>, settings: Settings) -> CmdResult<Settings> {
+    let new = settings.sanitized();
+    let old = lock(&st.settings).clone();
+    if new.hotkey != old.hotkey {
+        crate::controller::register_hotkey(&app, &new.hotkey, Some(&old.hotkey)).map_err(|e| format!("{e:#}"))?;
+    }
+    new.save(&st.paths.settings).map_err(err)?;
+    *lock(&st.settings) = new.clone();
+    st.wake_worker();
+    let _ = app.emit("settings-changed", new.clone());
+    Ok(new)
+}
+
+/// Start downloading the selected model in the background. Progress arrives as `model-progress` events.
+#[tauri::command]
+pub fn download_model(app: AppHandle, st: State<AppState>) -> CmdResult<()> {
+    start_download(&app, &st);
+    Ok(())
+}
+
+pub fn start_download(app: &AppHandle, st: &AppState) {
+    if st.downloading.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let id = lock(&st.settings).model.clone();
+    let info = model::find(&id).unwrap_or(&model::MODELS[0]);
+    let dir = st.paths.models.clone();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let result = model::download(&app, &dir, info).await;
+        let st = app.state::<AppState>();
+        st.downloading.store(false, Ordering::SeqCst);
+        match result {
+            Ok(()) => st.wake_worker(),
+            Err(e) => log::error!("model download failed: {e:#}"),
+        }
+    });
+}
+
+#[tauri::command]
+pub fn open_data_folder(st: State<AppState>) -> CmdResult<()> {
+    std::process::Command::new("explorer").arg(&st.paths.data).spawn().map_err(err)?;
+    Ok(())
+}

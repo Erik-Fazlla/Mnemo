@@ -170,6 +170,17 @@ Start with Windows (autostart plugin, launches hidden). Single instance enforced
 4. Library UI.
 5. Installer (NSIS/MSI via Tauri bundler), GitHub repo on Erik-Fazlla (public → MIT, no-reply email).
 
+## 14b. As built (v0.1, 2026-12-07)
+
+- Data folder is Tauri's app data dir: `%APPDATA%\com.erikfazlla.mnemo\` (not `%APPDATA%\Mnemo`).
+- Default model: Whisper large-v3-turbo **q8_0** (874 MB); q5_0 and full precision selectable.
+- GPU build (`--features cuda`, CUDA 12.9, compute 7.5): 9.2 s Greek clip transcribed in 1.7 s.
+- Default hotkey `Ctrl+Alt+Space`; if another app holds it, Mnemo falls back to the first free of
+  `Ctrl+Shift+Space`, `Ctrl+Alt+M`, `Ctrl+Alt+N`, `Ctrl+Shift+F12` and tells the user.
+- Silence detection uses the loudest 100 ms window, not the whole-clip average.
+- Trash view restores deleted and Esc-cancelled memos (cancelled ones get transcribed on restore).
+- Not built yet: start/stop chime.
+
 ## 15. Open items
 
 - Rust toolchain + MSVC C++ Build Tools are not installed yet (needed from step 2).

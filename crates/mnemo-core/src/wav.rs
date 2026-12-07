@@ -105,9 +105,41 @@ pub fn repair(path: &Path) -> io::Result<u64> {
     Ok(duration_ms(data_len))
 }
 
+/// Read a Mnemo WAV (16 kHz mono PCM16) as f32 samples in -1.0..1.0 for the transcriber.
+pub fn read_pcm16(path: &Path) -> io::Result<Vec<f32>> {
+    let bytes = std::fs::read(path)?;
+    if bytes.len() < HEADER_LEN as usize || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "not a Mnemo WAV file"));
+    }
+    let rate = u32::from_le_bytes(bytes[24..28].try_into().unwrap());
+    let channels = u16::from_le_bytes(bytes[22..24].try_into().unwrap());
+    let bits = u16::from_le_bytes(bytes[34..36].try_into().unwrap());
+    if rate != SAMPLE_RATE || channels != CHANNELS || bits != BITS {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected WAV format"));
+    }
+    Ok(bytes[HEADER_LEN as usize..]
+        .chunks_exact(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_back_matches_written_samples() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("r.wav");
+        let mut w = WavWriter::create(&p).unwrap();
+        w.write_samples(&[0, 16384, -32768, 32767]).unwrap();
+        w.finalize().unwrap();
+        let s = read_pcm16(&p).unwrap();
+        assert_eq!(s.len(), 4);
+        assert_eq!(s[0], 0.0);
+        assert!((s[1] - 0.5).abs() < 1e-6);
+        assert_eq!(s[2], -1.0);
+    }
 
     fn read_u32(bytes: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())

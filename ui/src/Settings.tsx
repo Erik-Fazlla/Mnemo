@@ -1,0 +1,157 @@
+import { useEffect, useState } from "react";
+import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
+import { api, type AppStatus, type Settings } from "./api";
+
+const MODIFIERS = new Set(["Control", "Shift", "Alt", "Meta"]);
+
+/** Turn a keydown into a Tauri accelerator string like "Ctrl+Alt+Space". */
+export function acceleratorFrom(e: Pick<KeyboardEvent, "ctrlKey" | "altKey" | "shiftKey" | "metaKey" | "key" | "code">): string | null {
+  if (MODIFIERS.has(e.key)) return null;
+  const mods = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Super"].filter(Boolean) as string[];
+  let key = e.code;
+  if (/^Key[A-Z]$/.test(key)) key = key.slice(3);
+  else if (/^Digit\d$/.test(key)) key = key.slice(5);
+  const isFn = /^F\d{1,2}$/.test(key);
+  if (!mods.length && !isFn) return null; // a bare letter would fire while typing everywhere
+  return [...mods, key].join("+");
+}
+
+export function SettingsDialog({
+  onClose,
+  onSaved,
+  status,
+}: {
+  onClose: () => void;
+  onSaved: () => void;
+  status: AppStatus | null;
+}) {
+  const [s, setS] = useState<Settings | null>(null);
+  const [autostart, setAutostart] = useState(false);
+  const [capturing, setCapturing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api.settings().then(setS);
+    isEnabled().then(setAutostart).catch(() => setAutostart(false));
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !capturing) onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [capturing, onClose]);
+
+  if (!s) return null;
+  const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS({ ...s, [k]: v });
+
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.saveSettings(s);
+      const on = await isEnabled().catch(() => false);
+      if (autostart && !on) await enable();
+      if (!autostart && on) await disable();
+      if (status && s.model !== status.model.selected.id) await api.downloadModel();
+      onSaved();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <h2 id="settings-title">Settings</h2>
+
+        <label className="field">
+          <span>Record hotkey</span>
+          <input
+            readOnly
+            className={`hotkey ${capturing ? "capturing" : ""}`}
+            value={capturing ? "Press the new shortcut…" : s.hotkey}
+            onFocus={() => setCapturing(true)}
+            onBlur={() => setCapturing(false)}
+            onKeyDown={(e) => {
+              e.preventDefault();
+              if (e.key === "Escape") {
+                (e.target as HTMLInputElement).blur();
+                return;
+              }
+              const acc = acceleratorFrom(e.nativeEvent);
+              if (acc) {
+                set("hotkey", acc);
+                (e.target as HTMLInputElement).blur();
+              }
+            }}
+          />
+          <small>Hold it while you talk, or tap to start and tap again to stop. Esc cancels a recording.</small>
+        </label>
+
+        <label className="field">
+          <span>Language</span>
+          <select value={s.language} onChange={(e) => set("language", e.target.value as Settings["language"])}>
+            <option value="auto">Automatic (Greek, English or mixed)</option>
+            <option value="el">Always Greek</option>
+            <option value="en">Always English</option>
+          </select>
+          <small>Automatic works best if you switch languages.</small>
+        </label>
+
+        <label className="field">
+          <span>Names and terms</span>
+          <textarea
+            rows={2}
+            value={s.vocabulary}
+            maxLength={500}
+            onChange={(e) => set("vocabulary", e.target.value)}
+            placeholder="e.g. Νίκος, Mnemo, Obsidian, deadline"
+          />
+          <small>Words you use often that should be spelled this way.</small>
+        </label>
+
+        <label className="field">
+          <span>Speech model</span>
+          <select value={s.model} onChange={(e) => set("model", e.target.value)}>
+            {status?.model.options.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+          <small>{status?.model.gpu ? "Runs on your NVIDIA GPU." : "Runs on the CPU."} Changing it downloads the new model.</small>
+        </label>
+
+        <label className="check">
+          <input type="checkbox" checked={s.captureContext} onChange={(e) => set("captureContext", e.target.checked)} />
+          <span>Remember which app and window I was in when recording</span>
+        </label>
+
+        <label className="check">
+          <input type="checkbox" checked={autostart} onChange={(e) => setAutostart(e.target.checked)} />
+          <span>Start Mnemo with Windows (quietly, in the tray)</span>
+        </label>
+
+        {error && <p className="form-error">{error}</p>}
+
+        <div className="modal-actions">
+          <button className="link" onClick={() => api.openDataFolder()}>
+            Open data folder
+          </button>
+          <span className="spacer" />
+          <button className="ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="primary" onClick={save} disabled={busy}>
+            Save
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

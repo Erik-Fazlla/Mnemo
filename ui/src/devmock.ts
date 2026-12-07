@@ -1,0 +1,106 @@
+// Browser-only mock of the Rust backend so the UI can be developed and checked in a normal
+// browser (`npm run dev`). Never loaded inside the Tauri app.
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import type { Memo } from "./api";
+
+const h = 3_600_000;
+const now = Date.now();
+const memos: Memo[] = [
+  {
+    id: "m1",
+    startedAt: now - 0.4 * h,
+    durationMs: 23_000,
+    status: "transcribing",
+    transcript: null,
+    language: null,
+    engine: null,
+    error: null,
+    edited: false,
+    audioPath: "",
+  },
+  {
+    id: "m2",
+    startedAt: now - 2 * h,
+    durationMs: 41_000,
+    status: "done",
+    transcript:
+      "Θέλω να φτιάξω ένα dashboard για το project, πριν το deadline της Παρασκευής. Να ρωτήσω τον Νίκο αν έχει τα δεδομένα.",
+    language: "el",
+    engine: "whisper-large-v3-turbo-q8_0-gpu",
+    error: null,
+    edited: false,
+    audioPath: "",
+  },
+  {
+    id: "m3",
+    startedAt: now - 5 * h,
+    durationMs: 12_500,
+    status: "done",
+    transcript: "Idea: the app could remember which window I was in and link related memos together.",
+    language: "en",
+    engine: "whisper-large-v3-turbo-q8_0-gpu",
+    error: null,
+    edited: true,
+    audioPath: "",
+  },
+  {
+    id: "m4",
+    startedAt: now - 27 * h,
+    durationMs: 8_000,
+    status: "failed",
+    transcript: null,
+    language: null,
+    engine: null,
+    error: "the speech model could not be loaded",
+    edited: false,
+    audioPath: "",
+  },
+];
+
+export function installDevMock() {
+  mockWindows("main");
+  mockIPC((cmd, args) => {
+    const a = (args ?? {}) as Record<string, string>;
+    switch (cmd) {
+      case "list_memos":
+        return memos;
+      case "search_memos":
+        return memos.filter((m) => (m.transcript ?? "").toLowerCase().includes(String(a.query).toLowerCase()));
+      case "get_memo": {
+        const m = memos.find((x) => x.id === a.id);
+        return m
+          ? {
+              ...m,
+              transcriptRaw: m.transcript,
+              context: { appExe: "Code.exe", windowTitle: "main.rs - Mnemo - Visual Studio Code" },
+            }
+          : null;
+      }
+      case "get_status":
+        return {
+          recording: false,
+          transcribing: "m1",
+          queue: 1,
+          hotkey: "Ctrl+Alt+Space",
+          dataDir: "C:/Users/me/AppData/Roaming/com.erikfazlla.mnemo",
+          model: {
+            selected: { id: "large-v3-turbo-q8_0", label: "Whisper large-v3-turbo (recommended, 874 MB)", file: "", size: 874188075 },
+            installed: new URLSearchParams(location.search).has("ready"),
+            downloading: false,
+            options: [{ id: "large-v3-turbo-q8_0", label: "Whisper large-v3-turbo (recommended, 874 MB)", file: "", size: 874188075 }],
+            gpu: true,
+          },
+        };
+      case "list_trash":
+        return [{ ...memos[2], id: "t1", status: "cancelled", transcript: null }];
+      case "get_settings":
+        return { hotkey: "Ctrl+Alt+Space", language: "auto", captureContext: true, model: "large-v3-turbo-q8_0", vocabulary: "" };
+      case "plugin:event|listen":
+        return 0;
+      default:
+        return null;
+    }
+  }, { shouldMockEvents: true });
+  (window as unknown as { __TAURI_INTERNALS__: Record<string, unknown> }).__TAURI_INTERNALS__.convertFileSrc =
+    (p: string) => `data:audio/wav;base64,${p}`;
+}

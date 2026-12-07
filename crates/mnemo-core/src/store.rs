@@ -288,8 +288,34 @@ impl Store {
         Ok(())
     }
 
+    /// Bring a memo back from Trash. A cancelled (Esc) recording is queued for transcription.
     pub fn restore(&self, id: &str) -> Result<()> {
-        self.conn.execute("UPDATE memos SET deleted_at=NULL WHERE id=?1 AND status!='cancelled'", params![id])?;
+        self.conn.execute(
+            "UPDATE memos SET deleted_at=NULL,
+                 status = CASE WHEN status='cancelled' THEN 'recorded' ELSE status END,
+                 attempts = CASE WHEN status='cancelled' THEN 0 ELSE attempts END
+             WHERE id=?1",
+            params![id],
+        )?;
+        Ok(())
+    }
+
+    /// Trash, newest deletion first.
+    pub fn list_trash(&self, limit: i64) -> Result<Vec<Memo>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {MEMO_COLS} FROM memos WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT ?1"
+        ))?;
+        let rows = stmt.query_map(params![limit], memo_from_row)?.collect();
+        rows
+    }
+
+    /// Hand a claimed job back without counting the attempt (the failure was not the memo's
+    /// fault, e.g. the model could not be loaded).
+    pub fn release_job(&self, id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE memos SET status='recorded', attempts=MAX(attempts-1, 0) WHERE id=?1 AND status='transcribing'",
+            params![id],
+        )?;
         Ok(())
     }
 
@@ -337,6 +363,22 @@ impl Store {
         ))?;
         let rows = stmt.query_map(params![q, limit], memo_from_row)?.collect();
         rows
+    }
+
+    /// Memos waiting for or undergoing transcription.
+    pub fn queue_len(&self) -> Result<i64> {
+        self.conn.query_row(
+            "SELECT COUNT(*) FROM memos WHERE status IN ('recorded','transcribing') AND deleted_at IS NULL",
+            [],
+            |r| r.get(0),
+        )
+    }
+
+    /// Delete a memo row outright (accidental sub-second taps). Returns its audio path.
+    pub fn discard(&self, id: &str) -> Result<Option<String>> {
+        self.conn
+            .query_row("DELETE FROM memos WHERE id=?1 RETURNING audio_path", params![id], |r| r.get(0))
+            .optional()
     }
 
     /// Startup pass after a crash or kill.
@@ -484,6 +526,27 @@ mod tests {
         s.mark_recorded("a", 1).unwrap(); // late stop event must not resurrect it
         assert_eq!(s.claim_next_job().unwrap(), None);
         assert_eq!(s.get("a").unwrap().unwrap().status, Status::Cancelled);
+    }
+
+    #[test]
+    fn restoring_a_cancelled_memo_queues_it_and_trash_lists_it() {
+        let s = store_with("a", 1);
+        s.mark_recorded("a", 3000).unwrap();
+        s.cancel("a", 5).unwrap();
+        assert_eq!(s.list_trash(10).unwrap().len(), 1);
+        s.restore("a").unwrap();
+        assert!(s.list_trash(10).unwrap().is_empty());
+        let job = s.claim_next_job().unwrap().unwrap();
+        assert_eq!((job.id.as_str(), job.attempts), ("a", 1));
+    }
+
+    #[test]
+    fn released_job_keeps_its_attempts() {
+        let s = store_with("a", 1);
+        s.mark_recorded("a", 1).unwrap();
+        s.claim_next_job().unwrap().unwrap();
+        s.release_job("a").unwrap();
+        assert_eq!(s.claim_next_job().unwrap().unwrap().attempts, 1);
     }
 
     #[test]

@@ -87,6 +87,18 @@ impl HotkeyMachine {
         }
     }
 
+    /// Start from outside the hotkey (tray menu, UI button): behaves like a tap, so the next
+    /// hotkey press stops it.
+    pub fn force_start(&mut self) -> Action {
+        match self.mode {
+            Mode::Idle => {
+                self.mode = Mode::Toggled;
+                Action::StartRecording
+            }
+            _ => Action::None,
+        }
+    }
+
     /// Stop from outside the hotkey (tray menu, Esc cancel, recorder error).
     pub fn force_stop(&mut self) -> Action {
         let was = self.is_recording();
@@ -176,6 +188,17 @@ mod tests {
         assert_eq!(m.key_up(t + ms(2000)), Action::None);
         assert_eq!(m.mode(), Mode::Idle);
         assert_eq!(m.key_down(t + ms(3000)), Action::StartRecording);
+    }
+
+    #[test]
+    fn force_start_then_hotkey_tap_stops() {
+        let t = Instant::now();
+        let mut m = HotkeyMachine::default();
+        assert_eq!(m.force_start(), Action::StartRecording);
+        assert_eq!(m.force_start(), Action::None);
+        assert_eq!(m.key_down(t), Action::StopRecording);
+        assert_eq!(m.key_up(t + ms(50)), Action::None);
+        assert_eq!(m.mode(), Mode::Idle);
     }
 
     #[test]

@@ -12,3 +12,8 @@ __pycache__/
 target/
 node_modules/
 dist/
+
+# local machine config
+.cargo/
+ui/dist/
+src-tauri/gen/

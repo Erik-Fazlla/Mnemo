@@ -1,0 +1,61 @@
+import { describe, expect, it } from "vitest";
+import { dayLabel, duration, groupByDay, highlight, normalize } from "./format";
+import type { Memo } from "./api";
+
+const memo = (id: string, startedAt: number): Memo => ({
+  id,
+  startedAt,
+  durationMs: 1000,
+  status: "done",
+  transcript: "",
+  language: null,
+  engine: null,
+  error: null,
+  edited: false,
+  audioPath: "",
+});
+
+describe("format", () => {
+  const now = new Date(2026, 11, 7, 15, 0).getTime();
+
+  it("labels days relative to now", () => {
+    expect(dayLabel(new Date(2026, 11, 7, 9, 0).getTime(), now)).toBe("Today");
+    expect(dayLabel(new Date(2026, 11, 6, 23, 59).getTime(), now)).toBe("Yesterday");
+    expect(dayLabel(new Date(2026, 11, 3, 12).getTime(), now)).toBe("Thursday");
+    expect(dayLabel(new Date(2026, 10, 20).getTime(), now)).toBe("20 Nov");
+    expect(dayLabel(new Date(2025, 10, 20).getTime(), now)).toBe("20 Nov 2025");
+  });
+
+  it("formats durations", () => {
+    expect(duration(0)).toBe("0:00");
+    expect(duration(61_400)).toBe("1:01");
+    expect(duration(null)).toBe("–");
+  });
+
+  it("groups by local day keeping order", () => {
+    const g = groupByDay(
+      [memo("a", new Date(2026, 11, 7, 10).getTime()), memo("b", new Date(2026, 11, 7, 8).getTime()), memo("c", new Date(2026, 11, 5, 8).getTime())],
+      now,
+    );
+    expect(g.map((x) => [x.label, x.memos.map((m) => m.id)])).toEqual([
+      ["Today", ["a", "b"]],
+      ["Saturday", ["c"]],
+    ]);
+  });
+
+  it("normalizes like the Rust index", () => {
+    expect(normalize("Σκέψη")).toBe("σκεψη");
+    expect(normalize("Ιδέες")).toBe("ιδεεσ");
+    expect(normalize("ΐ Café")).toBe("ι cafe");
+  });
+
+  it("highlights accent-insensitive word prefixes", () => {
+    expect(highlight("Μια Σκέψη για το app", "σκεψ APP")).toEqual([
+      { text: "Μια ", hit: false },
+      { text: "Σκέψη", hit: true },
+      { text: " για το ", hit: false },
+      { text: "app", hit: true },
+    ]);
+    expect(highlight("text", "")).toEqual([{ text: "text", hit: false }]);
+  });
+});

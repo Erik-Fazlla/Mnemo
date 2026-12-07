@@ -1,0 +1,157 @@
+mod commands;
+mod context;
+mod controller;
+mod model;
+mod recorder;
+mod selftest;
+mod settings;
+mod state;
+mod transcriber;
+mod tray;
+mod worker;
+
+use mnemo_core::hotkey::HotkeyMachine;
+use mnemo_core::store::Store;
+use settings::Settings;
+use state::{AppState, Paths};
+use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Manager, WindowEvent};
+use tauri_plugin_autostart::MacosLauncher;
+
+pub fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+fn init_logging(paths: &Paths) {
+    use simplelog::{ConfigBuilder, LevelFilter, WriteLogger};
+    // Keep the log small: start fresh once it passes 5 MB.
+    if std::fs::metadata(&paths.log).map(|m| m.len() > 5_000_000).unwrap_or(false) {
+        let _ = std::fs::rename(&paths.log, paths.log.with_extension("old.log"));
+    }
+    if let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(&paths.log) {
+        let mut b = ConfigBuilder::new();
+        b.add_filter_allow_str("mnemo");
+        let _ = b.set_time_offset_to_local();
+        let _ = WriteLogger::init(LevelFilter::Info, b.build(), f);
+    }
+}
+
+/// Hotkeys tried, in order, while the user is still on the default and it is taken by another app.
+const FALLBACK_HOTKEYS: [&str; 4] = ["Ctrl+Shift+Space", "Ctrl+Alt+M", "Ctrl+Alt+N", "Ctrl+Shift+F12"];
+
+fn register_startup_hotkey(app: &AppHandle, hotkey: &str) {
+    let Err(e) = controller::register_hotkey(app, hotkey, None) else { return };
+    log::warn!("{e:#}");
+    if hotkey == Settings::default().hotkey {
+        for alt in FALLBACK_HOTKEYS {
+            if controller::register_hotkey(app, alt, None).is_ok() {
+                let st = app.state::<AppState>();
+                let mut s = state::lock(&st.settings);
+                s.hotkey = alt.to_string();
+                let _ = s.save(&st.paths.settings);
+                log::info!("default hotkey taken; using {alt}");
+                controller::notice(
+                    app,
+                    &format!("{hotkey} is used by another app, so Mnemo's hotkey is {alt}. Change it in Settings."),
+                );
+                return;
+            }
+        }
+    }
+    controller::notice(app, &format!("{e:#}. Pick another hotkey in Settings."));
+}
+
+fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let data = app.path().app_data_dir()?;
+    std::fs::create_dir_all(&data)?;
+    let paths = Paths::new(data);
+    std::fs::create_dir_all(&paths.audio)?;
+    std::fs::create_dir_all(&paths.models)?;
+    init_logging(&paths);
+    log::info!("Mnemo {} starting, data in {}", env!("CARGO_PKG_VERSION"), paths.data.display());
+
+    let store = Store::open(&paths.db)?;
+    let settings = Settings::load(&paths.settings);
+    let _ = settings.save(&paths.settings);
+    let hotkey = settings.hotkey.clone();
+
+    app.manage(AppState {
+        paths,
+        store: Mutex::new(store),
+        settings: Mutex::new(settings),
+        machine: Mutex::new(HotkeyMachine::default()),
+        active: Mutex::new(None),
+        level: Arc::new(AtomicU32::new(0)),
+        recording: Arc::new(AtomicBool::new(false)),
+        recorder_failed: Arc::new(AtomicBool::new(false)),
+        transcribing: Mutex::new(None),
+        downloading: AtomicBool::new(false),
+        controller: Mutex::new(None),
+        worker: Mutex::new(None),
+    });
+
+    let handle = app.handle().clone();
+    controller::recover(&handle.state::<AppState>());
+    tray::create(&handle)?;
+    controller::spawn(handle.clone());
+    worker::spawn(handle.clone());
+
+    register_startup_hotkey(&handle, &hotkey);
+
+    let st = handle.state::<AppState>();
+    let model_ready = {
+        let id = state::lock(&st.settings).model.clone();
+        model::find(&id).map(|m| model::is_installed(&st.paths.models, m)).unwrap_or(false)
+    };
+    let hidden = std::env::args().any(|a| a == "--hidden");
+    if !hidden || !model_ready {
+        show_main(&handle);
+    }
+    selftest::maybe_spawn(&handle);
+    Ok(())
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| controller::on_shortcut(app, shortcut, event.state))
+                .build(),
+        )
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
+        .setup(setup)
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    // Closing hides to the tray; Quit lives in the tray menu.
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::list_memos,
+            commands::search_memos,
+            commands::get_memo,
+            commands::update_transcript,
+            commands::revert_transcript,
+            commands::delete_memo,
+            commands::restore_memo,
+            commands::list_trash,
+            commands::retry_memo,
+            commands::toggle_recording,
+            commands::get_status,
+            commands::get_settings,
+            commands::save_settings,
+            commands::download_model,
+            commands::open_data_folder,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Mnemo");
+}
