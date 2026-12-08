@@ -11,10 +11,13 @@ const EMPTY = params.has("empty");
 const SHOTS = params.has("shots");
 
 const h = 3_600_000;
+const wave = (seed: number, n = 64): number[] =>
+  Array.from({ length: n }, (_, i) => Math.round(70 + 150 * Math.abs(Math.sin(i * 0.37 + seed) * Math.cos(i * 0.11 + seed * 2))));
 const now = Date.now();
 const memos: Memo[] = [
   {
     id: "m1",
+    peaks: wave(1),
     startedAt: now - 0.4 * h,
     durationMs: 23_000,
     status: "transcribing",
@@ -29,6 +32,7 @@ const memos: Memo[] = [
   },
   {
     id: "m2",
+    peaks: wave(2),
     startedAt: now - 2 * h,
     durationMs: 41_000,
     status: "done",
@@ -44,6 +48,7 @@ const memos: Memo[] = [
   },
   {
     id: "m3",
+    peaks: wave(3),
     startedAt: now - 5 * h,
     durationMs: 12_500,
     status: "done",
@@ -58,6 +63,7 @@ const memos: Memo[] = [
   },
   {
     id: "m4",
+    peaks: wave(4),
     startedAt: now - 27 * h,
     durationMs: 8_000,
     status: "failed",
@@ -151,7 +157,7 @@ export function installDevMock() {
         return { hotkey: "Ctrl+Shift+Space", language: "auto", captureContext: true, model: "large-v3-turbo-q8_0", dictionary: [{ word: "Obsidian", heard: ["Oxideon"] }, { word: "Tauri", heard: [] }], micDevice: "", micBoostDb: 0, exportFolder: "D:\\Obsidian Vault\\Mnemo", exportAuto: true, exportAudio: false, chime: true, checkUpdates: true, compressAudio: true };
       case "create_note": {
         const id = `n${Date.now()}`;
-        memos.unshift({ id, startedAt: Date.now(), durationMs: null, status: "done", transcript: "", language: null, engine: "typed", error: null, edited: false, audioPath: "", reminder: null, context: null });
+        memos.unshift({ id, startedAt: Date.now(), durationMs: null, status: "done", transcript: "", language: null, engine: "typed", error: null, edited: false, audioPath: "", reminder: null, context: null, peaks: null });
         return id;
       }
       case "export_all":

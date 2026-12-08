@@ -32,6 +32,8 @@ pub struct MemoDto {
     pub reminder: Option<ReminderDto>,
     /// App and window the memo was recorded in (None for typed notes or when capture is off).
     pub context: Option<ContextDto>,
+    /// Waveform points 0–255; None while not computed (or not computable).
+    pub peaks: Option<Vec<u8>>,
 }
 
 #[derive(Serialize)]
@@ -71,6 +73,7 @@ impl From<Context> for ContextDto {
 
 fn dto(st: &AppState, m: Memo, reminder: Option<Reminder>, context: Option<Context>) -> MemoDto {
     MemoDto {
+        peaks: m.peaks.filter(|p| !p.is_empty()),
         reminder: reminder.map(ReminderDto::from),
         context: context.filter(|c| c.app_exe.is_some() || c.window_title.is_some()).map(ContextDto::from),
         // Typed notes have no audio.

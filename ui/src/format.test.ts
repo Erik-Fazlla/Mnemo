@@ -6,6 +6,7 @@ const memo = (id: string, startedAt: number): Memo => ({
   id,
   startedAt,
   durationMs: 1000,
+  peaks: null,
   status: "done",
   transcript: "",
   language: null,

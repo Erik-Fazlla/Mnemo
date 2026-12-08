@@ -16,6 +16,8 @@ export interface Memo {
   reminder: Reminder | null;
   /** The app and window you were in when recording (null for typed notes). */
   context: MemoContext | null;
+  /** Waveform points 0–255 (64 of them); null while not computed or for typed notes. */
+  peaks: number[] | null;
 }
 
 export interface MemoContext {

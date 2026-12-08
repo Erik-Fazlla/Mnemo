@@ -14,6 +14,8 @@ use tauri::{AppHandle, Emitter, Manager};
 
 const KEEP_WARM: Duration = Duration::from_secs(600);
 const LOAD_RETRY: Duration = Duration::from_secs(30);
+/// Waveform points stored per memo.
+const PEAKS: usize = 64;
 
 pub fn spawn(app: AppHandle) {
     let (tx, rx) = std::sync::mpsc::channel::<()>();
@@ -48,6 +50,9 @@ fn run(app: AppHandle, wake: Receiver<()>) {
         let job = match job {
             Ok(Some(j)) => j,
             Ok(None) => {
+                if backfill_one(&st) {
+                    continue; // more may be missing; check the queue again first
+                }
                 if engine.is_some() && last_used.elapsed() > KEEP_WARM {
                     log::info!("unloading idle model");
                     engine = None;
@@ -108,6 +113,7 @@ fn run(app: AppHandle, wake: Receiver<()>) {
         let t = Instant::now();
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             let audio = mnemo_core::opus_file::read_any(&path)?;
+            let points = mnemo_core::peaks::peaks(&audio, PEAKS);
             let r = eng.transcribe(&audio, &Options { language: &language, vocabulary: &vocabulary, auto_level: true });
             log::info!(
                 "transcribed {} ({:.1}s audio) in {:.1}s",
@@ -121,7 +127,7 @@ fn run(app: AppHandle, wake: Receiver<()>) {
                 .collect();
             r.map(|mut tr| {
                 tr.text = mnemo_core::text::apply_corrections(&tr.text, &corrections);
-                (tr, eng.name())
+                (tr, eng.name(), points)
             })
         }));
         last_used = Instant::now();
@@ -138,8 +144,11 @@ fn run(app: AppHandle, wake: Receiver<()>) {
         {
             let store = lock(&st.store);
             match outcome {
-                Ok((tr, name)) => match store.complete_job(&job.id, &tr.text, tr.language.as_deref(), &name) {
+                Ok((tr, name, points)) => match store.complete_job(&job.id, &tr.text, tr.language.as_deref(), &name) {
                     Ok(()) => {
+                        if let Err(e) = store.set_peaks(&job.id, &points) {
+                            log::warn!("save waveform for {}: {e}", job.id);
+                        }
                         if let Some(due) = crate::reminders::sync_from_text(&store, &job.id, &tr.text) {
                             log::info!("reminder for {} set from the memo", job.id);
                             let when = chrono::Local
@@ -171,4 +180,22 @@ fn run(app: AppHandle, wake: Receiver<()>) {
         tray::refresh(&app);
         let _ = app.emit("memos-changed", ());
     }
+}
+
+/// Computes waveform points for one older memo. Returns true when one was handled.
+fn backfill_one(st: &AppState) -> bool {
+    let next = lock(&st.store).next_missing_peaks();
+    let Ok(Some((id, rel))) = next else { return false };
+    let points = match mnemo_core::opus_file::read_any(&st.paths.resolve(&rel)) {
+        Ok(audio) => mnemo_core::peaks::peaks(&audio, PEAKS),
+        Err(e) => {
+            log::warn!("waveform for {id}: {e}");
+            Vec::new() // marks it as tried
+        }
+    };
+    if let Err(e) = lock(&st.store).set_peaks(&id, &points) {
+        log::warn!("save waveform for {id}: {e}");
+        return false;
+    }
+    true
 }
