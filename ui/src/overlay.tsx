@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { listen } from "@tauri-apps/api/event";
 import type { RecorderEvent } from "./api";
 import { duration } from "./format";
+import "./theme.css";
 import "./overlay.css";
 
 const BARS = 7;
