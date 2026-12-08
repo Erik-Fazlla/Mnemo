@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mnemo: a private voice inbox for Windows</title>
+  <meta name="description" content="Press a hotkey, say what's on your mind, find it later. Free, offline speech-to-text notes for Windows, in Greek and English.">
+  <meta property="og:title" content="Mnemo: talk to your PC, find the thought later">
+  <meta property="og:description" content="Free, private, offline voice inbox for Windows. Greek and English.">
+  <meta property="og:image" content="https://erik-fazlla.github.io/mnemo/img/library.png">
+  <link rel="icon" href="img/icon.png">
+  <style>
+    :root {
+      --bg: #f7f6fb; --panel: #fff; --text: #1d1b26; --muted: #625f72; --line: #e4e1ee;
+      --accent: #6c5ce7; --accent-strong: #5543d6; --accent-soft: #ece9fd;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #15141b; --panel: #1d1c25; --text: #ecebf3; --muted: #a19eb2; --line: #2e2c3a; --accent: #8b7cf6; --accent-strong: #a397ff; --accent-soft: #2a2545; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 17px/1.6 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--text); background: var(--bg); }
+    a { color: var(--accent-strong); }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+    header.top { display: flex; align-items: center; justify-content: space-between; padding: 20px 0; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 19px; text-decoration: none; color: var(--text); }
+    .brand img { width: 28px; height: 28px; }
+    .top nav a { margin-left: 22px; color: var(--muted); text-decoration: none; font-size: 15px; }
+    .top nav a:hover { color: var(--text); }
+    .hero { text-align: center; padding: 56px 0 32px; }
+    .hero h1 { font-size: clamp(36px, 6vw, 60px); line-height: 1.08; letter-spacing: -0.02em; margin: 0 auto 18px; max-width: 14ch; }
+    .hero h1 em { font-style: normal; color: var(--accent); }
+    .hero p { color: var(--muted); font-size: 19px; max-width: 34em; margin: 0 auto 30px; }
+    .btn { display: inline-flex; align-items: center; gap: 8px; padding: 13px 24px; border-radius: 999px; font-weight: 600; text-decoration: none; }
+    .btn.primary { background: var(--accent); color: #fff; box-shadow: 0 6px 20px color-mix(in srgb, var(--accent) 35%, transparent); }
+    .btn.primary:hover { background: var(--accent-strong); }
+    .btn.ghost { color: var(--text); border: 1px solid var(--line); background: var(--panel); }
+    .cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+    .small { color: var(--muted); font-size: 14px; margin-top: 14px; }
+    .shot { margin: 48px auto 0; max-width: 960px; border-radius: 14px; overflow: hidden; border: 1px solid var(--line);
+            box-shadow: 0 30px 80px -20px rgba(40, 20, 120, .28); }
+    .shot img { display: block; width: 100%; height: auto; }
+    section { padding: 72px 0; }
+    h2 { font-size: 32px; letter-spacing: -0.01em; margin: 0 0 12px; }
+    .lead { color: var(--muted); max-width: 40em; margin: 0 0 36px; }
+    .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; counter-reset: s; }
+    .steps div { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 22px; }
+    .steps div::before { counter-increment: s; content: counter(s); display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%;
+                         background: var(--accent-soft); color: var(--accent-strong); font-weight: 700; margin-bottom: 12px; }
+    .steps h3, .grid h3 { margin: 0 0 6px; font-size: 18px; }
+    .steps p, .grid p { margin: 0; color: var(--muted); font-size: 15.5px; }
+    kbd { font-family: inherit; font-size: 14px; font-weight: 600; line-height: 1; padding: 3px 7px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 6px; background: var(--panel); }
+    .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px 32px; }
+    .split { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; align-items: center; }
+    .split img { width: 100%; height: auto; align-self: center; border-radius: 12px; border: 1px solid var(--line); box-shadow: 0 20px 50px -20px rgba(40, 20, 120, .25); }
+    .quote { font-size: 20px; border-left: 3px solid var(--accent); padding: 4px 0 4px 18px; margin: 20px 0; }
+    .band { background: var(--panel); border-block: 1px solid var(--line); }
+    .downloads { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 10px; }
+    .dl { background: var(--bg); border: 1px solid var(--line); border-radius: 14px; padding: 24px; }
+    .dl h3 { margin: 0 0 4px; }
+    .dl p { color: var(--muted); margin: 0 0 18px; font-size: 15.5px; }
+    .note { margin-top: 24px; padding: 16px 18px; border-radius: 12px; background: var(--accent-soft); font-size: 15.5px; }
+    footer { padding: 40px 0 60px; color: var(--muted); font-size: 14px; text-align: center; }
+    @media (max-width: 760px) {
+      .steps, .grid, .split, .downloads { grid-template-columns: 1fr; }
+      .top nav a:not(:last-child) { display: none; }
+      section { padding: 52px 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="top">
+      <a class="brand" href="#"><img src="img/icon.png" alt="">Mnemo</a>
+      <nav>
+        <a href="#how">How it works</a>
+        <a href="#features">Features</a>
+        <a href="#privacy">Privacy</a>
+        <a href="https://github.com/Erik-Fazlla/mnemo">GitHub</a>
+      </nav>
+    </header>
+
+    <div class="hero">
+      <h1>Talk to your PC. <em>Find the thought later.</em></h1>
+      <p>A free voice inbox for Windows. Press a hotkey in any app, say what's on your mind, and Mnemo turns it into
+        searchable text on your own computer. Greek, English, or both in one sentence.</p>
+      <div class="cta">
+        <a class="btn primary" href="#download">Download for Windows</a>
+        <a class="btn ghost" href="https://github.com/Erik-Fazlla/mnemo">View the source</a>
+      </div>
+      <p class="small">Free and open source · Works offline · No account</p>
+      <div class="shot"><img src="img/library.png" alt="Mnemo's library: memos grouped by day, a Greek memo open with its recording and transcript" width="1200" height="760"></div>
+    </div>
+  </div>
+
+  <section id="how">
+    <div class="wrap">
+      <h2>Three seconds from idea to saved</h2>
+      <p class="lead">No app to open, no window to find. Mnemo waits in the tray until you need it.</p>
+      <div class="steps">
+        <div><h3>Press the hotkey</h3><p>Hold <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Space</kbd> (or a mouse button) while you talk, or tap to start and tap to stop.</p></div>
+        <div><h3>Say it</h3><p>The recording is saved to disk first, so a thought survives even a crash.</p></div>
+        <div><h3>Find it later</h3><p>Seconds later it's text, filed by day, with the app you were in. Search ignores accents and case.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="features" class="band">
+    <div class="wrap">
+      <div class="split">
+        <div>
+          <h2>Reminders, just by saying so</h2>
+          <p class="quote">"Remind me tomorrow at 9 to call Nikos."</p>
+          <p class="quote">«Θύμισέ μου την Παρασκευή στις 5 να πληρώσω το νοίκι.»</p>
+          <p style="color:var(--muted)">Mnemo spots the time and shows a Windows notification when it's due. "In 20 minutes",
+            "tonight", «μεθαύριο το πρωί» work too. Missed one while the PC was off? It shows at the next start.</p>
+        </div>
+        <img src="img/reminder-dark.png" alt="Dark mode: a memo with a spoken reminder for tomorrow at 09:00" loading="lazy" width="1200" height="760">
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <div class="grid">
+        <div><h3>Greek and English</h3><p>Detected per memo, mixed sentences included. Runs OpenAI's Whisper model locally.</p></div>
+        <div><h3>Your words</h3><p>A dictionary for names and made-up words, and fixes for what it keeps mishearing.</p></div>
+        <div><h3>Quiet mics welcome</h3><p>Recordings are levelled automatically. A live mic test shows if you're too quiet.</p></div>
+        <div><h3>Obsidian export</h3><p>One Markdown note per memo, kept in sync. Your edits in Obsidian are never overwritten.</p></div>
+        <div><h3>Small recordings</h3><p>Audio is kept as Opus, about 0.2 MB per minute. Backup and restore in one .zip.</p></div>
+        <div><h3>Typed notes too</h3><p><kbd>Ctrl</kbd> <kbd>N</kbd> when you can't talk. Updates itself, signed.</p></div>
+      </div>
+      <div class="split" style="margin-top:64px">
+        <img src="img/dictionary.png" alt="Settings, Dictionary tab: Obsidian and Tauri, with what Mnemo wrote instead" loading="lazy" width="1200" height="760">
+        <div>
+          <h2>Teach it once</h2>
+          <p style="color:var(--muted)">Add <em>Obsidian</em> and what Mnemo wrote instead ("Oxideon"), and every new memo gets it
+            right. Older memos can be transcribed again with one click.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="privacy" class="band">
+    <div class="wrap">
+      <h2>Your voice stays on your PC</h2>
+      <p class="lead" style="margin-bottom:0">Speech recognition runs on your own graphics card or processor. No account, no cloud,
+        no subscription, no tracking. The only internet traffic is the one-time speech model download and an update check you can turn
+        off. Memos live in a folder you can open, back up or delete.</p>
+    </div>
+  </section>
+
+  <section id="download">
+    <div class="wrap">
+      <h2>Download</h2>
+      <p class="lead">Windows 10 or 11, 64-bit. About 2 GB of disk space including the speech model.</p>
+      <div class="downloads">
+        <div class="dl">
+          <h3>NVIDIA graphics card</h3>
+          <p>Fastest: a 10-second memo is text in about 2 seconds.</p>
+          <a class="btn primary" href="https://github.com/Erik-Fazlla/mnemo/releases/latest">Get the GPU version</a>
+        </div>
+        <div class="dl">
+          <h3>Any other PC</h3>
+          <p>Runs on the processor. Takes about as long as the memo itself.</p>
+          <a class="btn ghost" href="https://github.com/Erik-Fazlla/mnemo/releases/latest">Get the CPU version</a>
+        </div>
+      </div>
+      <p class="note"><strong>"Windows protected your PC"?</strong> Mnemo is a free project without a paid code-signing
+        certificate, so Windows doesn't recognise it yet. Click <strong>More info → Run anyway</strong>. All the code is
+        <a href="https://github.com/Erik-Fazlla/mnemo">on GitHub</a>.</p>
+    </div>
+  </section>
+
+  <footer>
+    Mnemo is free software under the MIT licence · Made by <a href="https://github.com/Erik-Fazlla">Erik Fazlla</a>
+  </footer>
+</body>
+</html>

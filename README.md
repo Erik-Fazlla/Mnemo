@@ -1,44 +1,70 @@
 # Mnemo
 
-A free, private, offline **thought inbox** for Windows.
+**Talk to your PC, find the thought later.** A free, private, offline voice inbox for Windows.
 
-Press a global hotkey from any app, speak, and Mnemo saves the audio first, transcribes it locally on your
-GPU (Greek and English, including both mixed), and files it in a searchable library with the date and time.
-No account, no cloud, no subscription.
+Press a hotkey in any app, say what's on your mind, let go. Mnemo saves the recording, turns it into text on
+your own computer and files it in a searchable library with the time and the app you were in. Greek, English,
+and both mixed in one sentence. No account, no cloud, no subscription.
 
-> Status: v0.4. In daily use by its author on an NVIDIA GPU. Download the installer from [Releases](https://github.com/Erik-Fazlla/mnemo/releases).
+<p align="center">
+  <img src="docs/img/library.png" alt="Mnemo's library: memos grouped by day, a Greek memo open with its recording and transcript" width="800">
+</p>
 
-## How it works
+**[Download for Windows](https://github.com/Erik-Fazlla/mnemo/releases/latest)** · [Website](https://erik-fazlla.github.io/mnemo/)
 
-- **Hold** the hotkey to record while held, or **tap** it to start and tap again to stop. The hotkey
-  can be a key combination or a mouse button (middle, back or forward).
-- A small overlay and a red tray icon show it is recording.
-- Audio is written to disk before anything else, so a thought survives a failed transcription or a crash.
-- Library: list by day, playback, edit the text (the original transcript is kept), delete to Trash, and
-  search that ignores accents and case (`σκεψη` finds `Σκέψη`).
-- **Where you were:** each memo remembers the app and window title you were in (e.g. Chrome, "Pasta
-  recipe - YouTube"). Search finds memos by it, and the list can be filtered by app.
-- **Small recordings:** after a memo is transcribed its audio is kept as Ogg Opus (about 0.2 MB per
-  minute instead of 1.9 MB for WAV). Can be turned off in Settings.
-- **Backup and restore** in Settings: one .zip with all memos, recordings and settings. Restoring
-  keeps the replaced data in a `before-restore` folder.
-- **Dictionary** (Settings): names and made-up words Mnemo should know, like *Obsidian* or *Tauri*,
-  and what it wrote instead when it misheard them ("Oxideon"), fixed in every new memo. Any memo can
-  be transcribed again after a change.
-- **Quiet microphones:** recordings are levelled before transcribing, and Settings has a microphone
-  picker, a boost slider and a live level test. Automatic language only chooses between Greek and
-  English, so a mumbled memo never comes out as Spanish.
-- Typed notes too (`Ctrl+N`), for when you can't talk.
-- **Export to Obsidian / Markdown:** one note per memo (date, length, the app you were in, transcript,
-  audio link or embedded copy), kept in sync automatically. Notes you edit in Obsidian are never
-  overwritten or deleted.
-- **Reminders:** say "remind me tomorrow at 9 to call Nikos" or «θύμισέ μου την Παρασκευή στις 5 να
-  πληρώσω το νοίκι» and Mnemo shows a Windows notification at that time. Also "in 20 minutes", "tonight",
-  "on Friday", "σε μισή ώρα", «απόψε», «μεθαύριο το πρωί»... Or set one by hand on any memo. A reminder
-  that came due while the PC was off shows at the next start.
-- **Updates itself** from GitHub Releases (signed; can be turned off in Settings).
-- Short start/stop sound, a "today" count in the tray tooltip, `Delete` / `Ctrl+Z` in the list.
-- Runs quietly in the tray and can start with Windows.
+## What it does
+
+- **One hotkey, from anywhere.** Hold it while you talk, or tap to start and tap to stop. A key combination
+  or a mouse button (middle, back, forward).
+- **Never loses a thought.** The audio is saved before anything else, so a memo survives a crash or a failed
+  transcription.
+- **Search that understands Greek.** Ignores accents and case (`σκεψη` finds `Σκέψη`), and also finds memos by
+  the app or window you were in ("that thing I said while on YouTube").
+- **Reminders by voice.** "Remind me tomorrow at 9 to call Nikos" or «θύμισέ μου την Παρασκευή στις 5 να
+  πληρώσω το νοίκι» and you get a Windows notification. Also "in 20 minutes", "tonight", «μεθαύριο το πρωί»…
+- **Dictionary.** Teach it names and made-up words (*Obsidian*, *Tauri*) and fix what it keeps mishearing.
+- **Works with quiet microphones.** Recordings are levelled automatically; Settings has a mic picker, a boost
+  slider and a live level test.
+- **Obsidian / Markdown export.** One note per memo, kept in sync. Notes you edit in Obsidian are never
+  overwritten.
+- **Small and safe.** Recordings are kept as Opus (about 0.2 MB a minute). One-click backup and restore.
+  Typed notes (`Ctrl+N`) for when you can't talk. Updates itself, signed.
+
+<p align="center">
+  <img src="docs/img/reminder-dark.png" alt="Dark mode: a memo with a spoken reminder for tomorrow at 09:00" width="49%">
+  <img src="docs/img/dictionary.png" alt="Settings, Dictionary tab: Obsidian and Tauri, with what Mnemo wrote instead" width="49%">
+</p>
+
+## Install
+
+1. Download from [Releases](https://github.com/Erik-Fazlla/mnemo/releases/latest):
+   - `Mnemo_x.y.z_x64-setup.exe` if your PC has an **NVIDIA** graphics card (fast: a 10-second memo in about 2 s).
+   - `Mnemo_x.y.z_x64-cpu-setup.exe` for **any other PC** (works on the processor; slower, about as long as the
+     memo itself).
+2. Run it. Windows may show **"Windows protected your PC"**, because Mnemo is a free project without a paid
+   code-signing certificate. Click **More info → Run anyway**. The source is all here if you want to check.
+3. On first start Mnemo downloads its speech model (874 MB, once). After that it never needs the internet,
+   except to check for updates (can be turned off).
+4. Press `Ctrl+Alt+Space` (or the hotkey shown in the app) and talk.
+
+Needs Windows 10 or 11, 64-bit, about 2 GB free disk space and 4 GB of RAM.
+
+## Questions
+
+**Does anything leave my PC?** No. Speech recognition runs locally ([whisper.cpp](https://github.com/ggml-org/whisper.cpp)
+with OpenAI's Whisper large-v3-turbo model). The only network traffic is the one-time model download from
+Hugging Face and the update check against GitHub.
+
+**Where are my memos?** In `%APPDATA%\com.erikfazlla.mnemo` (database, recordings, settings). Settings → Open
+data folder. Backups are a single .zip.
+
+**It got a word wrong.** Add it to Settings → Dictionary, with what Mnemo wrote instead, then click
+*Transcribe again* on the memo. If many words are wrong, run Settings → Microphone → Test microphone: a very
+quiet mic is the most common cause.
+
+**Which languages?** Greek and English, detected automatically per memo. Settings can force one of them.
+
+**How do I uninstall?** Windows Settings → Apps → Mnemo. Your memos stay in the data folder until you delete it.
 
 ## Stack
 

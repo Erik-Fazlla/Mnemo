@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { api, audioSrc, type AppCount, type AppStatus, type Memo, type MemoDetail, type ModelProgress, type RecorderEvent, type UpdateInfo } from "./api";
 import { appName, bytes, contextMatches, dayLabel as dayLabelShort, duration, fromLocalInput, fullDate, groupByDay, highlight, languageName, preview, reminderLabel, timeLabel, toLocalInput } from "./format";
-import { SettingsDialog } from "./Settings";
+import { SettingsDialog, type Tab as SettingsTab } from "./Settings";
 
 interface Toast {
   id: number;
@@ -22,6 +22,11 @@ export function App() {
   const [recorder, setRecorder] = useState<RecorderEvent>({ recording: false, mode: "hold", startedAt: null });
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
+  const openSettings = (tab: SettingsTab = "general") => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  };
   const [trashOpen, setTrashOpen] = useState(false);
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const [installing, setInstalling] = useState(false);
@@ -199,7 +204,7 @@ export function App() {
           <span className="dot" />
           {recorder.recording ? "Stop" : "Record"}
         </button>
-        <button className="icon-btn" onClick={() => setSettingsOpen(true)} aria-label="Settings" title="Settings">
+        <button className="icon-btn" onClick={() => openSettings()} aria-label="Settings" title="Settings">
           <GearIcon />
         </button>
       </header>
@@ -325,7 +330,7 @@ export function App() {
               ))}
             </section>
           ))}
-          {!memos.length && <EmptyList searching={!!query.trim() || !!appFilter} hotkey={status?.hotkey} />}
+          {!memos.length && <EmptyList searching={!!query.trim() || !!appFilter} hotkey={status?.hotkey} openSettings={openSettings} />}
           <button className="trash-link link" onClick={() => setTrashOpen(true)}>
             Trash
           </button>
@@ -379,6 +384,7 @@ export function App() {
             reload();
           }}
           status={status}
+          initialTab={settingsTab}
         />
       )}
     </div>
@@ -421,15 +427,44 @@ function Highlighted({ text, query }: { text: string; query: string }) {
   );
 }
 
-function EmptyList({ searching, hotkey }: { searching: boolean; hotkey?: string }) {
+function EmptyList({
+  searching,
+  hotkey,
+  openSettings,
+}: {
+  searching: boolean;
+  hotkey?: string;
+  openSettings: (tab: SettingsTab) => void;
+}) {
   if (searching) return <div className="empty">No memos match your search.</div>;
   return (
     <div className="empty">
       <p className="empty-title">Your thought inbox is empty</p>
-      <p>
-        Press <kbd>{hotkey ?? "Ctrl+Alt+Space"}</kbd> anywhere: hold it while you talk, or tap once to start and again
-        to stop.
-      </p>
+      <ol className="start-steps">
+        <li>
+          <strong>Talk.</strong> Press <kbd>{hotkey ?? "Ctrl+Alt+Space"}</kbd> in any app: hold it while you talk, or tap
+          once to start and again to stop.
+        </li>
+        <li>
+          <strong>Check your mic.</strong> A quiet microphone makes mistakes.{" "}
+          <button className="link" onClick={() => openSettings("mic")}>
+            Test it
+          </button>
+        </li>
+        <li>
+          <strong>Teach it your words.</strong> Names and made-up words go in the{" "}
+          <button className="link" onClick={() => openSettings("dictionary")}>
+            Dictionary
+          </button>
+          .
+        </li>
+        <li>
+          <strong>Ask for a reminder.</strong> Say "remind me tomorrow at 9 to call Nikos" and Mnemo will notify you.
+        </li>
+        <li>
+          <strong>Can't talk?</strong> <kbd>Ctrl+N</kbd> writes a note instead.
+        </li>
+      </ol>
     </div>
   );
 }

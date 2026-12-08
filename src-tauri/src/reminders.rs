@@ -13,6 +13,8 @@ const TICK: Duration = Duration::from_secs(15);
 /// Later than this counts as "missed" in the notification title.
 const LATE_MS: i64 = 10 * 60 * 1000;
 const BODY_CHARS: usize = 180;
+/// Windows' own "Reminder" notification sound (follows the user's sound scheme and volume).
+const REMINDER_SOUND: &str = "Reminder";
 
 fn to_ms(t: NaiveDateTime) -> Option<i64> {
     match Local.from_local_datetime(&t) {
@@ -93,7 +95,9 @@ fn fire_due(app: &AppHandle) {
         } else {
             "Mnemo reminder".to_string()
         };
-        if let Err(e) = app.notification().builder().title(&title).body(&body).show() {
+        // Without a sound name the Windows toast is silent (notify-rust maps None to no audio).
+        let shown = app.notification().builder().title(&title).body(&body).sound(REMINDER_SOUND).show();
+        if let Err(e) = shown {
             log::warn!("reminder notification: {e}");
         }
         log::info!("reminder fired for {}", r.memo_id);

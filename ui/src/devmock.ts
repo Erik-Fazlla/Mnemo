@@ -5,6 +5,10 @@ import { emit } from "@tauri-apps/api/event";
 import type { Memo } from "./api";
 
 let micTimer = 0;
+const params = new URLSearchParams(location.search);
+// ?empty = first run with no memos; ?shots = tidy data for README screenshots.
+const EMPTY = params.has("empty");
+const SHOTS = params.has("shots");
 
 const h = 3_600_000;
 const now = Date.now();
@@ -68,13 +72,34 @@ const memos: Memo[] = [
   },
 ];
 
+if (SHOTS) {
+  memos[1] = { ...memos[1], audioPath: "x" };
+  memos[0] = {
+    ...memos[0],
+    status: "done",
+    transcript: "Remind me tomorrow at 9 to call Nikos about the venue for Saturday.",
+    language: "en",
+    engine: "whisper-large-v3-turbo-q8_0-gpu",
+    reminder: { dueAt: new Date(new Date().setHours(33, 0, 0, 0)).getTime(), source: "auto", fired: false },
+    context: { appExe: "OUTLOOK.EXE", windowTitle: "Inbox - Outlook" },
+  };
+  memos[3] = {
+    ...memos[3],
+    status: "done",
+    error: null,
+    transcript: "Βιβλίο που πρότεινε η Μαρία: «Η τέχνη του να σκέφτεσαι καθαρά». Να το βρω στο Obsidian αργότερα.",
+    language: "el",
+    engine: "whisper-large-v3-turbo-q8_0-gpu",
+  };
+}
+
 export function installDevMock() {
   mockWindows("main");
   mockIPC((cmd, args) => {
     const a = (args ?? {}) as Record<string, string>;
     switch (cmd) {
       case "list_memos":
-        return memos.filter((m) => !a.app || m.context?.appExe === a.app);
+        return EMPTY ? [] : memos.filter((m) => !a.app || m.context?.appExe === a.app);
       case "search_memos": {
         const q = String(a.query).toLowerCase();
         return memos.filter(
@@ -84,7 +109,7 @@ export function installDevMock() {
         );
       }
       case "list_apps":
-        return [
+        return EMPTY ? [] : [
           { appExe: "chrome.exe", count: 2 },
           { appExe: "Code.exe", count: 1 },
         ];
@@ -108,13 +133,13 @@ export function installDevMock() {
       case "get_status":
         return {
           recording: false,
-          transcribing: "m1",
-          queue: 1,
+          transcribing: SHOTS || EMPTY ? null : "m1",
+          queue: SHOTS || EMPTY ? 0 : 1,
           hotkey: "Ctrl+Alt+Space",
           dataDir: "C:/Users/me/AppData/Roaming/com.erikfazlla.mnemo",
           model: {
             selected: { id: "large-v3-turbo-q8_0", label: "Whisper large-v3-turbo (recommended, 874 MB)", file: "", size: 874188075 },
-            installed: new URLSearchParams(location.search).has("ready"),
+            installed: params.has("ready") || SHOTS || EMPTY,
             downloading: false,
             options: [{ id: "large-v3-turbo-q8_0", label: "Whisper large-v3-turbo (recommended, 874 MB)", file: "", size: 874188075 }],
             gpu: true,

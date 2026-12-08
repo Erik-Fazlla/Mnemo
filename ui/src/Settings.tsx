@@ -13,16 +13,18 @@ const TABS = [
   ["dictionary", "Dictionary"],
   ["data", "Data and updates"],
 ] as const;
-type Tab = (typeof TABS)[number][0];
+export type Tab = (typeof TABS)[number][0];
 
 export function SettingsDialog({
   onClose,
   onSaved,
   status,
+  initialTab = "general",
 }: {
   onClose: () => void;
   onSaved: () => void;
   status: AppStatus | null;
+  initialTab?: Tab;
 }) {
   const [s, setS] = useState<Settings | null>(null);
   const [autostart, setAutostart] = useState(false);
@@ -38,7 +40,7 @@ export function SettingsDialog({
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupMsg, setBackupMsg] = useState<string | null>(null);
   const [restore, setRestore] = useState<RestorePreview | null>(null);
-  const [tab, setTab] = useState<Tab>("general");
+  const [tab, setTab] = useState<Tab>(initialTab);
 
   useEffect(() => {
     api.settings().then(setS);
