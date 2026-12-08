@@ -26,6 +26,8 @@ pub struct Settings {
     pub chime: bool,
     /// Check GitHub for new versions (a small JSON file; nothing about memos is sent).
     pub check_updates: bool,
+    /// After a memo is transcribed, replace its WAV with a ~10x smaller Opus file.
+    pub compress_audio: bool,
 }
 
 impl Default for Settings {
@@ -41,6 +43,7 @@ impl Default for Settings {
             export_audio: false,
             chime: true,
             check_updates: true,
+            compress_audio: true,
         }
     }
 }

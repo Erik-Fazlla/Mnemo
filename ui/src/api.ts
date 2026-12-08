@@ -14,6 +14,30 @@ export interface Memo {
   edited: boolean;
   audioPath: string;
   reminder: Reminder | null;
+  /** The app and window you were in when recording (null for typed notes). */
+  context: MemoContext | null;
+}
+
+export interface MemoContext {
+  appExe: string | null;
+  windowTitle: string | null;
+}
+
+export interface AppCount {
+  appExe: string;
+  count: number;
+}
+
+export interface BackupSummary {
+  path: string;
+  memos: number;
+  recordings: number;
+  bytes: number;
+}
+
+export interface RestorePreview {
+  backup: { format: number; appVersion: string; createdAt: number; memos: number };
+  currentMemos: number;
 }
 
 export interface Reminder {
@@ -25,7 +49,6 @@ export interface Reminder {
 
 export interface MemoDetail extends Memo {
   transcriptRaw: string | null;
-  context: { appExe: string | null; windowTitle: string | null } | null;
 }
 
 export interface ModelInfo {
@@ -55,6 +78,7 @@ export interface Settings {
   exportAudio: boolean;
   chime: boolean;
   checkUpdates: boolean;
+  compressAudio: boolean;
 }
 
 export interface UpdateInfo {
@@ -86,8 +110,13 @@ export interface RecorderEvent {
 }
 
 export const api = {
-  list: () => invoke<Memo[]>("list_memos", {}),
-  search: (query: string) => invoke<Memo[]>("search_memos", { query }),
+  list: (app?: string) => invoke<Memo[]>("list_memos", { app: app || null }),
+  search: (query: string, app?: string) => invoke<Memo[]>("search_memos", { query, app: app || null }),
+  apps: () => invoke<AppCount[]>("list_apps"),
+  backupNow: (path: string) => invoke<BackupSummary>("backup_now", { path }),
+  restoreBackup: (path: string) => invoke<RestorePreview>("restore_backup", { path }),
+  confirmRestore: () => invoke<void>("confirm_restore"),
+  cancelRestore: () => invoke<void>("cancel_restore"),
   get: (id: string) => invoke<MemoDetail | null>("get_memo", { id }),
   updateTranscript: (id: string, text: string) => invoke<void>("update_transcript", { id, text }),
   revertTranscript: (id: string) => invoke<void>("revert_transcript", { id }),

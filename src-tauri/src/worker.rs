@@ -107,7 +107,7 @@ fn run(app: AppHandle, wake: Receiver<()>) {
         let path = st.paths.resolve(&job.audio_path);
         let t = Instant::now();
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            let audio = mnemo_core::wav::read_pcm16(&path)?;
+            let audio = mnemo_core::opus_file::read_any(&path)?;
             let r = eng.transcribe(&audio, &Options { language: &language, vocabulary: &vocabulary });
             log::info!(
                 "transcribed {} ({:.1}s audio) in {:.1}s",
@@ -143,6 +143,13 @@ fn run(app: AppHandle, wake: Receiver<()>) {
                             crate::controller::notice(&app, &format!("Reminder set for {when}"));
                         }
                         drop(store);
+                        if lock(&st.settings).compress_audio {
+                            match crate::compress::compress_one(&st, &job.id, &job.audio_path) {
+                                Ok(Some(saved)) => log::info!("compressed {} (saved {} KB)", job.id, saved / 1000),
+                                Ok(None) => {}
+                                Err(e) => log::warn!("{e:#}"),
+                            }
+                        }
                         crate::exporter::sync_in_background(&app, &job.id);
                     }
                     Err(e) => log::error!("save transcript: {e}"),

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, audioSrc, type AppStatus, type Memo, type MemoDetail, type ModelProgress, type RecorderEvent, type UpdateInfo } from "./api";
-import { bytes, dayLabel as dayLabelShort, duration, fromLocalInput, fullDate, groupByDay, highlight, languageName, preview, reminderLabel, timeLabel, toLocalInput } from "./format";
+import { api, audioSrc, type AppCount, type AppStatus, type Memo, type MemoDetail, type ModelProgress, type RecorderEvent, type UpdateInfo } from "./api";
+import { appName, bytes, contextMatches, dayLabel as dayLabelShort, duration, fromLocalInput, fullDate, groupByDay, highlight, languageName, preview, reminderLabel, timeLabel, toLocalInput } from "./format";
 import { SettingsDialog } from "./Settings";
 
 interface Toast {
@@ -13,6 +13,8 @@ interface Toast {
 export function App() {
   const [memos, setMemos] = useState<Memo[]>([]);
   const [query, setQuery] = useState("");
+  const [appFilter, setAppFilter] = useState("");
+  const [apps, setApps] = useState<AppCount[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [status, setStatus] = useState<AppStatus | null>(null);
   const [progress, setProgress] = useState<ModelProgress | null>(null);
@@ -25,6 +27,8 @@ export function App() {
   const searchRef = useRef<HTMLInputElement>(null);
   const queryRef = useRef(query);
   queryRef.current = query;
+  const appRef = useRef(appFilter);
+  appRef.current = appFilter;
 
   const toast = useCallback((text: string, action?: Toast["action"]) => {
     const id = Date.now() + Math.random();
@@ -37,10 +41,12 @@ export function App() {
     const seq = ++requestSeq.current;
     const q = queryRef.current.trim();
     try {
-      const [rows, st] = await Promise.all([q ? api.search(q) : api.list(), api.status()]);
+      const app = appRef.current;
+      const [rows, st, appList] = await Promise.all([q ? api.search(q, app) : api.list(app), api.status(), api.apps()]);
       if (seq !== requestSeq.current) return; // a newer request superseded this one
       setMemos(rows);
       setStatus(st);
+      setApps(appList);
     } catch (e) {
       toast(String(e));
     }
@@ -49,7 +55,7 @@ export function App() {
   useEffect(() => {
     const t = setTimeout(reload, query ? 180 : 0);
     return () => clearTimeout(t);
-  }, [query, reload]);
+  }, [query, appFilter, reload]);
 
   useEffect(() => {
     const subs = [
@@ -257,6 +263,21 @@ export function App() {
 
       <main className="panes">
         <nav className="list" aria-label="Memos">
+          {(apps.length > 1 || appFilter) && (
+            <div className="list-filter">
+              <select value={appFilter} onChange={(e) => setAppFilter(e.target.value)} aria-label="Show memos recorded in">
+                <option value="">All apps</option>
+                {appFilter && !apps.some((a) => a.appExe.toLowerCase() === appFilter.toLowerCase()) && (
+                  <option value={appFilter}>{appName(appFilter)}</option>
+                )}
+                {apps.map((a) => (
+                  <option key={a.appExe} value={a.appExe}>
+                    {appName(a.appExe)} ({a.count})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           {status && status.queue > 0 && !modelMissing && (
             <div className="queue-note">
               Transcribing {status.queue} memo{status.queue > 1 ? "s" : ""}…
@@ -281,7 +302,17 @@ export function App() {
                         <BellIcon /> {reminderLabel(m.reminder.dueAt)}
                       </span>
                     )}
+                    {m.context?.appExe && (
+                      <span className="app" title={m.context.windowTitle ?? undefined}>
+                        {appName(m.context.appExe)}
+                      </span>
+                    )}
                   </div>
+                  {query.trim() && m.context?.windowTitle && contextMatches(m.context, query) && (
+                    <div className="row-ctx">
+                      in <Highlighted text={m.context.windowTitle} query={query} />
+                    </div>
+                  )}
                   <div className="row-text">
                     {m.transcript ? (
                       <Highlighted text={preview(m)} query={query} />
@@ -293,7 +324,7 @@ export function App() {
               ))}
             </section>
           ))}
-          {!memos.length && <EmptyList searching={!!query.trim()} hotkey={status?.hotkey} />}
+          {!memos.length && <EmptyList searching={!!query.trim() || !!appFilter} hotkey={status?.hotkey} />}
           <button className="trash-link link" onClick={() => setTrashOpen(true)}>
             Trash
           </button>
@@ -301,7 +332,17 @@ export function App() {
 
         <section className="detail">
           {selectedId ? (
-            <Detail key={selectedId} id={selectedId} onDelete={remove} toast={toast} autoFocus={selectedId === newNoteId} />
+            <Detail
+              key={selectedId}
+              id={selectedId}
+              onDelete={remove}
+              toast={toast}
+              autoFocus={selectedId === newNoteId}
+              onFilterApp={(exe) => {
+                setQuery("");
+                setAppFilter(exe);
+              }}
+            />
           ) : (
             <div className="detail-empty">Select a memo</div>
           )}
@@ -501,11 +542,13 @@ function Detail({
   onDelete,
   toast,
   autoFocus,
+  onFilterApp,
 }: {
   id: string;
   onDelete: (m: Memo) => void;
   toast: (t: string) => void;
   autoFocus?: boolean;
+  onFilterApp: (appExe: string) => void;
 }) {
   const [memo, setMemo] = useState<MemoDetail | null>(null);
   const [text, setText] = useState("");
@@ -596,8 +639,12 @@ function Detail({
             {lang && ` · ${lang}`}
           </p>
           {ctx && (ctx.appExe || ctx.windowTitle) && (
-            <p className="context" title="Where you were when you recorded this">
-              <span>{ctx.appExe?.replace(/\.exe$/i, "")}</span>
+            <p className="context" title={`Where you were when you recorded this:\n${ctx.windowTitle ?? ""}`}>
+              {ctx.appExe && (
+                <button className="link" onClick={() => onFilterApp(ctx.appExe!)} title={`Show all memos recorded in ${appName(ctx.appExe)}`}>
+                  {appName(ctx.appExe)}
+                </button>
+              )}
               {ctx.windowTitle && <span className="muted"> — {ctx.windowTitle}</span>}
             </p>
           )}

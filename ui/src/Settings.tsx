@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
-import { api, type AppStatus, type Settings, type UpdateInfo } from "./api";
+import { api, type AppStatus, type RestorePreview, type Settings, type UpdateInfo } from "./api";
+import { bytes, fullDate } from "./format";
 import { acceleratorFrom, hotkeyLabel, mouseHotkeyFrom, type Capture } from "./hotkey";
 
 export function SettingsDialog({
@@ -25,10 +26,13 @@ export function SettingsDialog({
   const [update, setUpdate] = useState<UpdateInfo | null | undefined>(undefined);
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [updating, setUpdating] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupMsg, setBackupMsg] = useState<string | null>(null);
+  const [restore, setRestore] = useState<RestorePreview | null>(null);
 
   useEffect(() => {
     api.settings().then(setS);
-    isEnabled().then(setAutostart).catch(() => setAutostart(false));
+    isEnabled().then((v) => setAutostart(!!v)).catch(() => setAutostart(false));
     getVersion().then(setVersion).catch(() => setVersion(""));
   }, []);
 
@@ -75,6 +79,62 @@ export function SettingsDialog({
     } catch (e) {
       setUpdateMsg(String(e));
       setUpdating(false);
+    }
+  };
+
+  const backupNow = async () => {
+    const day = new Date().toISOString().slice(0, 10);
+    const path = await saveDialog({
+      title: "Save a backup of Mnemo",
+      defaultPath: `Mnemo backup ${day}.zip`,
+      filters: [{ name: "Mnemo backup", extensions: ["zip"] }],
+    });
+    if (!path) return;
+    setBackupBusy(true);
+    setBackupMsg("Backing up…");
+    try {
+      const r = await api.backupNow(path);
+      setBackupMsg(`Saved ${r.memos} memos and ${r.recordings} recordings (${bytes(r.bytes)}) to ${r.path}`);
+    } catch (e) {
+      setBackupMsg(String(e));
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const pickRestore = async () => {
+    const path = await open({
+      title: "Restore Mnemo from a backup",
+      multiple: false,
+      directory: false,
+      filters: [{ name: "Mnemo backup", extensions: ["zip"] }],
+    });
+    if (typeof path !== "string") return;
+    setBackupBusy(true);
+    setBackupMsg("Checking the backup…");
+    try {
+      setRestore(await api.restoreBackup(path));
+      setBackupMsg(null);
+    } catch (e) {
+      setBackupMsg(String(e));
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const cancelRestore = async () => {
+    setRestore(null);
+    await api.cancelRestore();
+  };
+
+  const confirmRestore = async () => {
+    setBackupBusy(true);
+    setBackupMsg("Restarting Mnemo…");
+    try {
+      await api.confirmRestore();
+    } catch (e) {
+      setBackupMsg(String(e));
+      setBackupBusy(false);
     }
   };
 
@@ -196,7 +256,9 @@ export function SettingsDialog({
           </label>
           <label className="check">
             <input type="checkbox" checked={s.exportAudio} onChange={(e) => set("exportAudio", e.target.checked)} />
-            <span>Copy the audio into the folder and embed it (about 2 MB per minute)</span>
+            <span>
+              Copy the audio into the folder and embed it (about {s.compressAudio ? "0.2" : "2"} MB per minute)
+            </span>
           </label>
           <div className="folder-row">
             <button
@@ -225,6 +287,49 @@ export function SettingsDialog({
             </button>
             {exportMsg && <small>{exportMsg}</small>}
           </div>
+        </fieldset>
+
+        <fieldset className="group">
+          <legend>Recordings and backup</legend>
+          <label className="check">
+            <input type="checkbox" checked={s.compressAudio} onChange={(e) => set("compressAudio", e.target.checked)} />
+            <span>
+              Compress recordings after they are transcribed (about 0.2 MB per minute instead of 1.9 MB; older
+              recordings are compressed too)
+            </span>
+          </label>
+          <div className="folder-row">
+            <button className="ghost" onClick={backupNow} disabled={backupBusy || !!restore}>
+              Back up now…
+            </button>
+            <button className="ghost" onClick={pickRestore} disabled={backupBusy || !!restore}>
+              Restore from backup…
+            </button>
+          </div>
+          <small>
+            A backup is one .zip file with all memos, recordings and settings. Keep it on a USB stick or in cloud
+            storage. Speech models are not included; they download again.
+          </small>
+          {restore && (
+            <div className="confirm" role="alert">
+              <p>
+                <strong>
+                  Restore the backup from {fullDate(restore.backup.createdAt)} ({restore.backup.memos} memos)?
+                </strong>{" "}
+                It replaces your current {restore.currentMemos} memos, recordings and settings. They are not deleted:
+                Mnemo keeps them in the <em>before-restore</em> folder inside its data folder. Mnemo restarts.
+              </p>
+              <div className="folder-row">
+                <button className="primary" onClick={confirmRestore} disabled={backupBusy}>
+                  Restore and restart
+                </button>
+                <button className="ghost" onClick={cancelRestore} disabled={backupBusy}>
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+          {backupMsg && <small className="backup-msg">{backupMsg}</small>}
         </fieldset>
 
         <label className="check">

@@ -98,6 +98,64 @@ export function highlight(text: string, query: string): Piece[] {
   return pieces;
 }
 
+const APP_NAMES: Record<string, string> = {
+  chrome: "Chrome",
+  msedge: "Edge",
+  firefox: "Firefox",
+  brave: "Brave",
+  opera: "Opera",
+  code: "VS Code",
+  "code - insiders": "VS Code",
+  cursor: "Cursor",
+  devenv: "Visual Studio",
+  idea64: "IntelliJ IDEA",
+  explorer: "File Explorer",
+  obsidian: "Obsidian",
+  notion: "Notion",
+  winword: "Word",
+  excel: "Excel",
+  powerpnt: "PowerPoint",
+  onenote: "OneNote",
+  outlook: "Outlook",
+  olk: "Outlook",
+  "ms-teams": "Teams",
+  teams: "Teams",
+  discord: "Discord",
+  slack: "Slack",
+  whatsapp: "WhatsApp",
+  telegram: "Telegram",
+  spotify: "Spotify",
+  zoom: "Zoom",
+  notepad: "Notepad",
+  windowsterminal: "Terminal",
+  cmd: "Command Prompt",
+  powershell: "PowerShell",
+  pwsh: "PowerShell",
+  acrobat: "Acrobat",
+  acrord32: "Acrobat Reader",
+  vlc: "VLC",
+  steam: "Steam",
+  claude: "Claude",
+  mnemo: "Mnemo",
+};
+
+/** Friendly app name from its exe: "chrome.exe" → "Chrome", "Foo.exe" → "Foo". */
+export function appName(exe: string | null | undefined): string | null {
+  if (!exe) return null;
+  const stem = exe.replace(/\.exe$/i, "");
+  return APP_NAMES[stem.toLowerCase()] ?? stem;
+}
+
+/** True when a search term appears in the memo's app or window title (as the search does). */
+export function contextMatches(ctx: { appExe: string | null; windowTitle: string | null } | null, query: string): boolean {
+  if (!ctx) return false;
+  const hay = normalize(`${(ctx.appExe ?? "").replace(/\.exe$/i, "")} ${ctx.windowTitle ?? ""}`);
+  return normalize(query)
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean)
+    .some((t) => hay.includes(t));
+}
+
 /** First ~140 chars of the transcript for the list. */
 export function preview(m: Memo): string {
   const t = (m.transcript ?? "").replace(/\s+/g, " ").trim();

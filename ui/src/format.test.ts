@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dayLabel, duration, groupByDay, highlight, normalize } from "./format";
+import { appName, contextMatches, dayLabel, duration, groupByDay, highlight, normalize } from "./format";
 import type { Memo } from "./api";
 
 const memo = (id: string, startedAt: number): Memo => ({
@@ -14,6 +14,7 @@ const memo = (id: string, startedAt: number): Memo => ({
   edited: false,
   audioPath: "",
   reminder: null,
+  context: null,
 });
 
 describe("format", () => {
@@ -75,5 +76,31 @@ describe("reminders", () => {
     expect(toLocalInput(t)).toBe("2026-12-10T09:30");
     expect(fromLocalInput(toLocalInput(t))).toBe(t);
     expect(fromLocalInput("")).toBeNull();
+  });
+});
+
+describe("appName", () => {
+  it("uses friendly names for common apps", () => {
+    expect(appName("chrome.exe")).toBe("Chrome");
+    expect(appName("Code.exe")).toBe("VS Code");
+    expect(appName("WINWORD.EXE")).toBe("Word");
+  });
+  it("falls back to the exe name without .exe", () => {
+    expect(appName("SomeTool.exe")).toBe("SomeTool");
+    expect(appName(null)).toBeNull();
+  });
+});
+
+describe("contextMatches", () => {
+  const ctx = { appExe: "chrome.exe", windowTitle: "Μουσακάς - YouTube - Google Chrome" };
+  it("finds terms in the window title or app, ignoring accents and case", () => {
+    expect(contextMatches(ctx, "youtube")).toBe(true);
+    expect(contextMatches(ctx, "ΜΟΥΣΑΚΑ")).toBe(true);
+    expect(contextMatches(ctx, "chrome")).toBe(true);
+  });
+  it("is false without a match or context", () => {
+    expect(contextMatches(ctx, "exe")).toBe(false);
+    expect(contextMatches(ctx, "pizza")).toBe(false);
+    expect(contextMatches(null, "youtube")).toBe(false);
   });
 });

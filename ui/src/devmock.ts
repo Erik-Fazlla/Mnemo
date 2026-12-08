@@ -18,6 +18,7 @@ const memos: Memo[] = [
     edited: false,
     audioPath: "",
     reminder: null,
+    context: null,
   },
   {
     id: "m2",
@@ -32,6 +33,7 @@ const memos: Memo[] = [
     edited: false,
     audioPath: "",
     reminder: null,
+    context: { appExe: "chrome.exe", windowTitle: "Dashboard ideas - YouTube - Google Chrome" },
   },
   {
     id: "m3",
@@ -45,6 +47,7 @@ const memos: Memo[] = [
     edited: true,
     audioPath: "",
     reminder: null,
+    context: { appExe: "Code.exe", windowTitle: "main.rs - Mnemo - Visual Studio Code" },
   },
   {
     id: "m4",
@@ -58,6 +61,7 @@ const memos: Memo[] = [
     edited: false,
     audioPath: "",
     reminder: null,
+    context: { appExe: "chrome.exe", windowTitle: "Gmail - Google Chrome" },
   },
 ];
 
@@ -67,16 +71,34 @@ export function installDevMock() {
     const a = (args ?? {}) as Record<string, string>;
     switch (cmd) {
       case "list_memos":
-        return memos;
-      case "search_memos":
-        return memos.filter((m) => (m.transcript ?? "").toLowerCase().includes(String(a.query).toLowerCase()));
+        return memos.filter((m) => !a.app || m.context?.appExe === a.app);
+      case "search_memos": {
+        const q = String(a.query).toLowerCase();
+        return memos.filter(
+          (m) =>
+            (!a.app || m.context?.appExe === a.app) &&
+            ((m.transcript ?? "").toLowerCase().includes(q) || (m.context?.windowTitle ?? "").toLowerCase().includes(q)),
+        );
+      }
+      case "list_apps":
+        return [
+          { appExe: "chrome.exe", count: 2 },
+          { appExe: "Code.exe", count: 1 },
+        ];
+      case "backup_now":
+        return { path: String(a.path), memos: 4, recordings: 3, bytes: 1_234_567 };
+      case "restore_backup":
+        return { backup: { format: 1, appVersion: "0.4.0", createdAt: now - 48 * h, memos: 3 }, currentMemos: 4 };
+      case "plugin:dialog|save":
+        return "C:/Users/me/Documents/Mnemo backup.zip";
+      case "plugin:dialog|open":
+        return "C:/Users/me/Documents/Mnemo backup.zip";
       case "get_memo": {
         const m = memos.find((x) => x.id === a.id);
         return m
           ? {
               ...m,
               transcriptRaw: m.transcript,
-              context: { appExe: "Code.exe", windowTitle: "main.rs - Mnemo - Visual Studio Code" },
             }
           : null;
       }
@@ -98,10 +120,10 @@ export function installDevMock() {
       case "list_trash":
         return [{ ...memos[2], id: "t1", status: "cancelled", transcript: null }];
       case "get_settings":
-        return { hotkey: "Ctrl+Shift+Space", language: "auto", captureContext: true, model: "large-v3-turbo-q8_0", vocabulary: "", exportFolder: "D:\\Obsidian Vault\\Mnemo", exportAuto: true, exportAudio: false, chime: true, checkUpdates: true };
+        return { hotkey: "Ctrl+Shift+Space", language: "auto", captureContext: true, model: "large-v3-turbo-q8_0", vocabulary: "", exportFolder: "D:\\Obsidian Vault\\Mnemo", exportAuto: true, exportAudio: false, chime: true, checkUpdates: true, compressAudio: true };
       case "create_note": {
         const id = `n${Date.now()}`;
-        memos.unshift({ id, startedAt: Date.now(), durationMs: null, status: "done", transcript: "", language: null, engine: "typed", error: null, edited: false, audioPath: "", reminder: null });
+        memos.unshift({ id, startedAt: Date.now(), durationMs: null, status: "done", transcript: "", language: null, engine: "typed", error: null, edited: false, audioPath: "", reminder: null, context: null });
         return id;
       }
       case "export_all":

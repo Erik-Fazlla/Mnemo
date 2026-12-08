@@ -9,7 +9,7 @@ use crate::search;
 
 pub type Result<T> = rusqlite::Result<T>;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 pub const MAX_AUTO_ATTEMPTS: i64 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +128,13 @@ fn memo_from_row(r: &Row) -> Result<Memo> {
     })
 }
 
+/// Searchable form of a memo's context: app name without ".exe", then the window title.
+fn context_search(c: &Context) -> String {
+    let app = c.app_exe.as_deref().unwrap_or("");
+    let app = app.len().checked_sub(4).filter(|&i| app[i..].eq_ignore_ascii_case(".exe")).map_or(app, |i| &app[..i]);
+    search::normalize(&format!("{app} {}", c.window_title.as_deref().unwrap_or("")))
+}
+
 pub struct Store {
     conn: Connection,
 }
@@ -236,6 +243,26 @@ impl Store {
                  CREATE INDEX IF NOT EXISTS reminders_due ON reminders(done_at, due_at);",
             )?;
         }
+        if version < 4 {
+            // v4: app + window title made searchable (accents and case folded like transcripts).
+            let has_col: bool = conn
+                .prepare("SELECT 1 FROM pragma_table_info('memo_context') WHERE name='context_search'")?
+                .exists([])?;
+            if !has_col {
+                conn.execute_batch("ALTER TABLE memo_context ADD COLUMN context_search TEXT NOT NULL DEFAULT '';")?;
+            }
+            let rows: Vec<(String, Option<String>, Option<String>)> = conn
+                .prepare("SELECT memo_id, app_exe, window_title FROM memo_context")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<_>>()?;
+            for (id, app, title) in rows {
+                let ctx = Context { app_exe: app, window_title: title };
+                conn.execute(
+                    "UPDATE memo_context SET context_search=?2 WHERE memo_id=?1",
+                    params![id, context_search(&ctx)],
+                )?;
+            }
+        }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self { conn })
     }
@@ -249,8 +276,9 @@ impl Store {
         )?;
         if let Some(c) = ctx {
             tx.execute(
-                "INSERT INTO memo_context(memo_id, app_exe, window_title, captured_at) VALUES (?1, ?2, ?3, ?4)",
-                params![id, c.app_exe, c.window_title, started_at],
+                "INSERT INTO memo_context(memo_id, app_exe, window_title, captured_at, context_search)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, c.app_exe, c.window_title, started_at, context_search(c)],
             )?;
         }
         tx.commit()
@@ -525,25 +553,103 @@ impl Store {
             .optional()
     }
 
-    /// Library list, newest first, excluding Trash.
-    pub fn list(&self, limit: i64, offset: i64) -> Result<Vec<Memo>> {
+    /// Library list, newest first, excluding Trash. `app` keeps only memos recorded in that app
+    /// (its exe name, compared without case).
+    pub fn list(&self, limit: i64, offset: i64, app: Option<&str>) -> Result<Vec<Memo>> {
+        let cols = MEMO_COLS.split(", ").map(|c| format!("m.{c}")).collect::<Vec<_>>().join(", ");
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT {MEMO_COLS} FROM memos WHERE deleted_at IS NULL ORDER BY started_at DESC LIMIT ?1 OFFSET ?2"
+            "SELECT {cols} FROM memos m LEFT JOIN memo_context c ON c.memo_id = m.id
+             WHERE m.deleted_at IS NULL AND (?3 IS NULL OR c.app_exe = ?3 COLLATE NOCASE)
+             ORDER BY m.started_at DESC LIMIT ?1 OFFSET ?2"
         ))?;
-        let rows = stmt.query_map(params![limit, offset], memo_from_row)?.collect();
+        let rows = stmt.query_map(params![limit, offset, app], memo_from_row)?.collect();
         rows
     }
 
-    pub fn search(&self, query: &str, limit: i64) -> Result<Vec<Memo>> {
-        let Some(q) = search::fts_query(query) else { return Ok(vec![]) };
+    /// Every word must appear (as a word prefix) in the transcript, or anywhere in the app name
+    /// or window title the memo was recorded in. Accents, case and final sigma are ignored.
+    pub fn search(&self, query: &str, limit: i64, app: Option<&str>) -> Result<Vec<Memo>> {
+        let terms = search::terms(query);
+        if terms.is_empty() {
+            return Ok(vec![]);
+        }
         let cols = MEMO_COLS.split(", ").map(|c| format!("m.{c}")).collect::<Vec<_>>().join(", ");
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT {cols} FROM memos_fts f JOIN memos m ON m.rowid = f.rowid
-             WHERE memos_fts MATCH ?1 AND m.deleted_at IS NULL
-             ORDER BY m.started_at DESC LIMIT ?2"
-        ))?;
-        let rows = stmt.query_map(params![q, limit], memo_from_row)?.collect();
+        let mut sql = format!(
+            "SELECT {cols} FROM memos m LEFT JOIN memo_context c ON c.memo_id = m.id
+             WHERE m.deleted_at IS NULL AND (?1 IS NULL OR c.app_exe = ?1 COLLATE NOCASE)"
+        );
+        let mut args: Vec<rusqlite::types::Value> = vec![app.map(str::to_string).into(), limit.into()];
+        for t in &terms {
+            let n = args.len();
+            sql.push_str(&format!(
+                " AND (m.rowid IN (SELECT rowid FROM memos_fts WHERE memos_fts MATCH ?{}) \
+                  OR COALESCE(c.context_search, '') LIKE ?{})",
+                n + 1,
+                n + 2
+            ));
+            args.push(format!("\"{t}\"*").into());
+            args.push(format!("%{t}%").into());
+        }
+        sql.push_str(" ORDER BY m.started_at DESC LIMIT ?2");
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args), memo_from_row)?.collect();
         rows
+    }
+
+    /// Context of every memo outside Trash, for the library list.
+    pub fn contexts(&self) -> Result<Vec<(String, Context)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT c.memo_id, c.app_exe, c.window_title FROM memo_context c
+             JOIN memos m ON m.id = c.memo_id WHERE m.deleted_at IS NULL",
+        )?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, Context { app_exe: r.get(1)?, window_title: r.get(2)? })))?
+            .collect();
+        rows
+    }
+
+    /// Apps memos were recorded in (outside Trash), most used first, with their memo counts.
+    pub fn apps(&self) -> Result<Vec<(String, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT MIN(c.app_exe), COUNT(*) AS n FROM memo_context c JOIN memos m ON m.id = c.memo_id
+             WHERE m.deleted_at IS NULL AND c.app_exe IS NOT NULL AND c.app_exe <> ''
+             GROUP BY LOWER(c.app_exe) ORDER BY n DESC, LOWER(c.app_exe)",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect();
+        rows
+    }
+
+    /// Finished memos whose audio is still a WAV (to be compressed), oldest first.
+    pub fn uncompressed(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, audio_path FROM memos WHERE status='done' AND LOWER(audio_path) LIKE '%.wav'
+             ORDER BY started_at",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect();
+        rows
+    }
+
+    /// Write a consistent copy of the whole database to `dest` (for backups), even while in use.
+    pub fn snapshot(&self, dest: &Path) -> Result<()> {
+        self.conn.execute("VACUUM INTO ?1", params![dest.to_string_lossy()])?;
+        Ok(())
+    }
+
+    /// Memos outside Trash.
+    pub fn count(&self) -> Result<i64> {
+        self.conn.query_row("SELECT COUNT(*) FROM memos WHERE deleted_at IS NULL", [], |r| r.get(0))
+    }
+
+    /// Audio paths of memos already compressed (to clean up a WAV that could not be deleted).
+    pub fn compressed_paths(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("SELECT audio_path FROM memos WHERE LOWER(audio_path) LIKE '%.ogg'")?;
+        let rows = stmt.query_map([], |r| r.get(0))?.collect();
+        rows
+    }
+
+    /// Point a memo at its new audio file (after compression). Only if it still has `old`.
+    pub fn set_audio_path(&self, id: &str, old: &str, new: &str) -> Result<bool> {
+        Ok(self.conn.execute("UPDATE memos SET audio_path=?3 WHERE id=?1 AND audio_path=?2", params![id, old, new])? == 1)
     }
 
     /// Memos waiting for or undergoing transcription.
@@ -724,7 +830,7 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         transcribed(&s, "a", 1, "Σκέψη για τις Ιδέες του project");
         transcribed(&s, "b", 2, "Buy milk");
-        let ids = |q: &str| s.search(q, 10).unwrap().into_iter().map(|m| m.id).collect::<Vec<_>>();
+        let ids = |q: &str| s.search(q, 10, None).unwrap().into_iter().map(|m| m.id).collect::<Vec<_>>();
         assert_eq!(ids("σκεψη"), ["a"]);
         assert_eq!(ids("ΙΔΕΕΣ"), ["a"]);
         assert_eq!(ids("ιδε"), ["a"], "prefix match");
@@ -739,12 +845,12 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         transcribed(&s, "a", 1, "Μίλκ");
         s.edit_transcript("a", "Γάλα", 99).unwrap();
-        assert_eq!(s.search("γαλα", 10).unwrap().len(), 1);
-        assert!(s.search("μιλκ", 10).unwrap().is_empty());
+        assert_eq!(s.search("γαλα", 10, None).unwrap().len(), 1);
+        assert!(s.search("μιλκ", 10, None).unwrap().is_empty());
         let m = s.get("a").unwrap().unwrap();
         assert_eq!((m.transcript.as_deref(), m.transcript_raw.as_deref(), m.edited_at), (Some("Γάλα"), Some("Μίλκ"), Some(99)));
         s.revert_transcript("a").unwrap();
-        assert_eq!(s.search("μιλκ", 10).unwrap().len(), 1);
+        assert_eq!(s.search("μιλκ", 10, None).unwrap().len(), 1);
         assert_eq!(s.get("a").unwrap().unwrap().edited_at, None);
     }
 
@@ -753,10 +859,10 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         transcribed(&s, "a", 1, "keep me");
         s.soft_delete("a", 100).unwrap();
-        assert!(s.list(10, 0).unwrap().is_empty());
-        assert!(s.search("keep", 10).unwrap().is_empty());
+        assert!(s.list(10, 0, None).unwrap().is_empty());
+        assert!(s.search("keep", 10, None).unwrap().is_empty());
         s.restore("a").unwrap();
-        assert_eq!(s.list(10, 0).unwrap().len(), 1);
+        assert_eq!(s.list(10, 0, None).unwrap().len(), 1);
         s.soft_delete("a", 100).unwrap();
         assert!(s.purge_trash(100).unwrap().is_empty(), "not old enough");
         assert_eq!(s.purge_trash(101).unwrap(), ["audio/a.wav"]);
@@ -807,7 +913,7 @@ mod tests {
         for (id, at) in [("a", 1), ("c", 3), ("b", 2)] {
             s.create_memo(id, at, "x.wav", None).unwrap();
         }
-        let ids: Vec<_> = s.list(10, 0).unwrap().into_iter().map(|m| m.id).collect();
+        let ids: Vec<_> = s.list(10, 0, None).unwrap().into_iter().map(|m| m.id).collect();
         assert_eq!(ids, ["c", "b", "a"]);
     }
 
@@ -817,7 +923,7 @@ mod tests {
         s.create_text_memo("t", 100, "Αγορά γάλα").unwrap();
         let m = s.get("t").unwrap().unwrap();
         assert_eq!((m.status, m.audio_path.as_str(), m.engine.as_deref()), (Status::Done, "", Some("typed")));
-        assert_eq!(s.search("γαλα", 10).unwrap().len(), 1);
+        assert_eq!(s.search("γαλα", 10, None).unwrap().len(), 1);
         assert_eq!(s.claim_next_job().unwrap(), None);
         assert_eq!(s.count_since(100).unwrap(), 1);
         assert_eq!(s.count_since(101).unwrap(), 0);
@@ -848,7 +954,7 @@ mod tests {
             s.conn.execute_batch("DROP TABLE exports; PRAGMA user_version = 1;").unwrap();
         }
         let s = Store::open(&p).unwrap();
-        assert_eq!(s.search("old", 10).unwrap().len(), 1);
+        assert_eq!(s.search("old", 10, None).unwrap().len(), 1);
         s.set_export("a", &ExportRecord { path: "p".into(), hash: "h".into(), audio_copy: None }).unwrap();
         let v: i64 = s.conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
         assert_eq!(v, SCHEMA_VERSION);
@@ -863,6 +969,75 @@ mod tests {
             transcribed(&s, "a", 1, "persist");
         }
         let s = Store::open(&p).unwrap();
-        assert_eq!(s.search("persist", 10).unwrap().len(), 1);
+        assert_eq!(s.search("persist", 10, None).unwrap().len(), 1);
+    }
+    fn with_ctx(s: &Store, id: &str, at: i64, text: &str, app: &str, title: &str) {
+        let ctx = Context { app_exe: Some(app.into()), window_title: Some(title.into()) };
+        s.create_memo(id, at, &format!("audio/{id}.wav"), Some(&ctx)).unwrap();
+        s.mark_recorded(id, 1000).unwrap();
+        s.claim_next_job().unwrap().unwrap();
+        s.complete_job(id, text, Some("el"), "test").unwrap();
+    }
+
+    #[test]
+    fn search_matches_app_and_window_title() {
+        let s = Store::open_in_memory().unwrap();
+        with_ctx(&s, "a", 1, "Να δοκιμάσω αυτή τη συνταγή", "chrome.exe", "Μουσακάς - YouTube - Google Chrome");
+        with_ctx(&s, "b", 2, "Fix the login bug", "Code.exe", "auth.rs - Mnemo - Visual Studio Code");
+        transcribed(&s, "c", 3, "Plain memo with no context");
+        let ids = |q: &str| s.search(q, 10, None).unwrap().into_iter().map(|m| m.id).collect::<Vec<_>>();
+        assert_eq!(ids("youtube"), vec!["a"]);
+        assert_eq!(ids("μουσακα"), vec!["a"], "window title folds accents too");
+        assert_eq!(ids("chrome"), vec!["a"]);
+        assert_eq!(ids("code"), vec!["b"]);
+        assert!(ids("exe").is_empty(), ".exe is not part of the searchable app name");
+        assert_eq!(ids("youtube συνταγη"), vec!["a"], "words can match title and transcript");
+        assert!(ids("youtube bug").is_empty(), "every word must match");
+        assert_eq!(ids("plain"), vec!["c"]);
+    }
+
+    #[test]
+    fn filter_by_app() {
+        let s = Store::open_in_memory().unwrap();
+        with_ctx(&s, "a", 1, "one", "chrome.exe", "x");
+        with_ctx(&s, "b", 2, "two", "Code.exe", "y");
+        with_ctx(&s, "c", 3, "three", "Chrome.exe", "z");
+        transcribed(&s, "d", 4, "four");
+        let ids = |v: Vec<Memo>| v.into_iter().map(|m| m.id).collect::<Vec<_>>();
+        assert_eq!(ids(s.list(10, 0, Some("chrome.exe")).unwrap()), vec!["c", "a"]);
+        assert_eq!(ids(s.list(10, 0, None).unwrap()).len(), 4);
+        assert_eq!(ids(s.search("t", 10, Some("CHROME.EXE")).unwrap()), vec!["c"]);
+        assert_eq!(s.apps().unwrap(), vec![("Chrome.exe".to_string(), 2), ("Code.exe".to_string(), 1)]);
+        s.soft_delete("b", 9).unwrap();
+        assert_eq!(s.apps().unwrap().len(), 1, "apps of trashed memos are not offered");
+        assert_eq!(s.contexts().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn version_3_context_becomes_searchable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.db");
+        {
+            let s = Store::open(&path).unwrap();
+            with_ctx(&s, "a", 1, "text", "Obsidian.exe", "Ιδέες - Obsidian");
+            // Simulate a v3 database: no searchable context yet.
+            s.conn.execute_batch("UPDATE memo_context SET context_search=''; PRAGMA user_version=3;").unwrap();
+            assert!(s.search("ιδεεσ", 10, None).unwrap().is_empty());
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.search("ιδεεσ", 10, None).unwrap().len(), 1);
+        assert_eq!(s.search("obsidian", 10, None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn compressed_audio_path_is_swapped_once() {
+        let s = Store::open_in_memory().unwrap();
+        transcribed(&s, "a", 1, "done");
+        s.create_memo("b", 2, "audio/b.wav", None).unwrap(); // still recording: not compressed
+        assert_eq!(s.uncompressed().unwrap(), vec![("a".to_string(), "audio/a.wav".to_string())]);
+        assert!(s.set_audio_path("a", "audio/a.wav", "audio/a.ogg").unwrap());
+        assert!(!s.set_audio_path("a", "audio/a.wav", "audio/a.ogg").unwrap(), "stale swap does nothing");
+        assert!(s.uncompressed().unwrap().is_empty());
+        assert_eq!(s.get("a").unwrap().unwrap().audio_path, "audio/a.ogg");
     }
 }

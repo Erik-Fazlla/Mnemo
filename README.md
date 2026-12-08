@@ -6,7 +6,7 @@ Press a global hotkey from any app, speak, and Mnemo saves the audio first, tran
 GPU (Greek and English, including both mixed), and files it in a searchable library with the date and time.
 No account, no cloud, no subscription.
 
-> Status: v0.3. In daily use by its author on an NVIDIA GPU. Download the installer from [Releases](https://github.com/Erik-Fazlla/mnemo/releases).
+> Status: v0.4. In daily use by its author on an NVIDIA GPU. Download the installer from [Releases](https://github.com/Erik-Fazlla/mnemo/releases).
 
 ## How it works
 
@@ -16,6 +16,12 @@ No account, no cloud, no subscription.
 - Audio is written to disk before anything else, so a thought survives a failed transcription or a crash.
 - Library: list by day, playback, edit the text (the original transcript is kept), delete to Trash, and
   search that ignores accents and case (`σκεψη` finds `Σκέψη`).
+- **Where you were:** each memo remembers the app and window title you were in (e.g. Chrome, "Pasta
+  recipe - YouTube"). Search finds memos by it, and the list can be filtered by app.
+- **Small recordings:** after a memo is transcribed its audio is kept as Ogg Opus (about 0.2 MB per
+  minute instead of 1.9 MB for WAV). Can be turned off in Settings.
+- **Backup and restore** in Settings: one .zip with all memos, recordings and settings. Restoring
+  keeps the replaced data in a `before-restore` folder.
 - Typed notes too (`Ctrl+N`), for when you can't talk.
 - **Export to Obsidian / Markdown:** one note per memo (date, length, the app you were in, transcript,
   audio link or embedded copy), kept in sync automatically. Notes you edit in Obsidian are never
@@ -41,6 +47,7 @@ Tauri 2 · Rust · React + TypeScript · SQLite + FTS5 · whisper.cpp (Whisper l
 | `ui` | React UI: library window and recording overlay |
 | `docs/specs/` | Design spec |
 | `docs/spike-results-*.md` | Speech-to-text engine comparison |
+| `docs/accuracy-*.md` | Accuracy checks on real recordings (`cargo run --release --features cuda --example accuracy`) |
 | `spike/` | Throwaway Python benchmark: Whisper vs Parakeet on Greek/English audio |
 
 ## Development

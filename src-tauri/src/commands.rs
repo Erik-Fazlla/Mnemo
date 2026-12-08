@@ -29,6 +29,8 @@ pub struct MemoDto {
     pub edited: bool,
     pub audio_path: String,
     pub reminder: Option<ReminderDto>,
+    /// App and window the memo was recorded in (None for typed notes or when capture is off).
+    pub context: Option<ContextDto>,
 }
 
 #[derive(Serialize)]
@@ -51,7 +53,6 @@ pub struct MemoDetail {
     #[serde(flatten)]
     pub memo: MemoDto,
     pub transcript_raw: Option<String>,
-    pub context: Option<ContextDto>,
 }
 
 #[derive(Serialize)]
@@ -67,9 +68,10 @@ impl From<Context> for ContextDto {
     }
 }
 
-fn dto(st: &AppState, m: Memo, reminder: Option<Reminder>) -> MemoDto {
+fn dto(st: &AppState, m: Memo, reminder: Option<Reminder>, context: Option<Context>) -> MemoDto {
     MemoDto {
         reminder: reminder.map(ReminderDto::from),
+        context: context.filter(|c| c.app_exe.is_some() || c.window_title.is_some()).map(ContextDto::from),
         // Typed notes have no audio.
         audio_path: if m.audio_path.is_empty() {
             String::new()
@@ -92,33 +94,69 @@ fn reminder_map(store: &mnemo_core::store::Store) -> CmdResult<HashMap<String, R
     Ok(store.reminders().map_err(err)?.into_iter().map(|r| (r.memo_id.clone(), r)).collect())
 }
 
-#[tauri::command]
-pub fn list_memos(st: State<AppState>, limit: Option<i64>, offset: Option<i64>) -> CmdResult<Vec<MemoDto>> {
-    let (rows, mut rem) = {
-        let store = lock(&st.store);
-        (store.list(limit.unwrap_or(500), offset.unwrap_or(0)).map_err(err)?, reminder_map(&store)?)
-    };
-    Ok(rows.into_iter().map(|m| { let r = rem.remove(&m.id); dto(&st, m, r) }).collect())
+fn context_map(store: &mnemo_core::store::Store) -> CmdResult<HashMap<String, Context>> {
+    Ok(store.contexts().map_err(err)?.into_iter().collect())
+}
+
+fn dtos(st: &AppState, rows: Vec<Memo>, store_rows: (HashMap<String, Reminder>, HashMap<String, Context>)) -> Vec<MemoDto> {
+    let (mut rem, mut ctx) = store_rows;
+    rows.into_iter()
+        .map(|m| {
+            let (r, c) = (rem.remove(&m.id), ctx.remove(&m.id));
+            dto(st, m, r, c)
+        })
+        .collect()
+}
+
+fn app_filter(app: Option<String>) -> Option<String> {
+    app.map(|a| a.trim().to_string()).filter(|a| !a.is_empty())
 }
 
 #[tauri::command]
-pub fn search_memos(st: State<AppState>, query: String) -> CmdResult<Vec<MemoDto>> {
-    let (rows, mut rem) = {
+pub fn list_memos(st: State<AppState>, limit: Option<i64>, offset: Option<i64>, app: Option<String>) -> CmdResult<Vec<MemoDto>> {
+    let app = app_filter(app);
+    let (rows, maps) = {
         let store = lock(&st.store);
-        (store.search(&query, 500).map_err(err)?, reminder_map(&store)?)
+        let rows = store.list(limit.unwrap_or(500), offset.unwrap_or(0), app.as_deref()).map_err(err)?;
+        (rows, (reminder_map(&store)?, context_map(&store)?))
     };
-    Ok(rows.into_iter().map(|m| { let r = rem.remove(&m.id); dto(&st, m, r) }).collect())
+    Ok(dtos(&st, rows, maps))
+}
+
+#[tauri::command]
+pub fn search_memos(st: State<AppState>, query: String, app: Option<String>) -> CmdResult<Vec<MemoDto>> {
+    let app = app_filter(app);
+    let (rows, maps) = {
+        let store = lock(&st.store);
+        let rows = store.search(&query, 500, app.as_deref()).map_err(err)?;
+        (rows, (reminder_map(&store)?, context_map(&store)?))
+    };
+    Ok(dtos(&st, rows, maps))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppCount {
+    pub app_exe: String,
+    pub count: i64,
+}
+
+/// Apps memos were recorded in, most used first (for the library's app filter).
+#[tauri::command]
+pub fn list_apps(st: State<AppState>) -> CmdResult<Vec<AppCount>> {
+    let apps = lock(&st.store).apps().map_err(err)?;
+    Ok(apps.into_iter().map(|(app_exe, count)| AppCount { app_exe, count }).collect())
 }
 
 #[tauri::command]
 pub fn get_memo(st: State<AppState>, id: String) -> CmdResult<Option<MemoDetail>> {
     let store = lock(&st.store);
     let Some(m) = store.get(&id).map_err(err)? else { return Ok(None) };
-    let context = store.context(&id).map_err(err)?.map(ContextDto::from);
+    let context = store.context(&id).map_err(err)?;
     let transcript_raw = m.transcript_raw.clone();
     let reminder = store.reminder(&id).map_err(err)?;
     drop(store);
-    Ok(Some(MemoDetail { memo: dto(&st, m, reminder), transcript_raw, context }))
+    Ok(Some(MemoDetail { memo: dto(&st, m, reminder, context), transcript_raw }))
 }
 
 #[tauri::command]
@@ -158,7 +196,7 @@ pub fn delete_memo(app: AppHandle, st: State<AppState>, id: String) -> CmdResult
 #[tauri::command]
 pub fn list_trash(st: State<AppState>) -> CmdResult<Vec<MemoDto>> {
     let rows = lock(&st.store).list_trash(500).map_err(err)?;
-    Ok(rows.into_iter().map(|m| dto(&st, m, None)).collect())
+    Ok(rows.into_iter().map(|m| dto(&st, m, None, None)).collect())
 }
 
 #[tauri::command]
@@ -279,6 +317,9 @@ pub fn save_settings(app: AppHandle, st: State<AppState>, settings: Settings) ->
     let export_changed = new.export_folder != old.export_folder
         || new.export_audio != old.export_audio
         || (new.export_auto && !old.export_auto);
+    if new.compress_audio && !old.compress_audio {
+        crate::compress::spawn_backlog(&app);
+    }
     if export_changed && new.export_auto && !new.export_folder.trim().is_empty() {
         let app2 = app.clone();
         std::thread::spawn(move || match crate::exporter::sync_all(&app2.state::<AppState>()) {
@@ -347,4 +388,55 @@ pub fn set_reminder(app: AppHandle, st: State<AppState>, id: String, due_at: Opt
     drop(store);
     let _ = app.emit("memos-changed", ());
     Ok(())
+}
+
+/// Save a backup (.zip) of all memos, recordings and settings to `path`.
+#[tauri::command]
+pub async fn backup_now(app: AppHandle, path: String) -> CmdResult<crate::backup::BackupSummary> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = app.state::<AppState>();
+        let memos = lock(&st.store).count()?;
+        crate::backup::create(&st.paths.data, std::path::Path::new(&path), memos, |p| {
+            Ok(lock(&st.store).snapshot(p)?)
+        })
+    })
+    .await
+    .map_err(err)?
+    .map_err(|e| format!("Backup failed: {e:#}"))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestorePreview {
+    pub backup: crate::backup::Manifest,
+    pub current_memos: i64,
+}
+
+/// Unpack and check a backup without changing anything; `confirm_restore` then applies it.
+#[tauri::command]
+pub async fn restore_backup(app: AppHandle, path: String) -> CmdResult<RestorePreview> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = app.state::<AppState>();
+        let backup = crate::backup::stage(&st.paths.data, std::path::Path::new(&path))?;
+        let current_memos = lock(&st.store).count()?;
+        Ok::<_, anyhow::Error>(RestorePreview { backup, current_memos })
+    })
+    .await
+    .map_err(err)?
+    .map_err(|e| format!("Can't restore: {e:#}"))
+}
+
+/// Restart Mnemo; the checked backup replaces the current data before anything opens it.
+#[tauri::command]
+pub fn confirm_restore(app: AppHandle, st: State<AppState>) -> CmdResult<()> {
+    if lock(&st.active).is_some() {
+        return Err("Finish the recording first.".into());
+    }
+    log::info!("restoring a backup: restarting");
+    app.restart();
+}
+
+#[tauri::command]
+pub fn cancel_restore(st: State<AppState>) {
+    let _ = std::fs::remove_dir_all(st.paths.data.join(crate::backup::PENDING));
 }

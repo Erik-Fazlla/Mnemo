@@ -1,4 +1,6 @@
+mod backup;
 mod commands;
+mod compress;
 mod context;
 pub mod cuda_dll;
 mod controller;
@@ -11,7 +13,8 @@ mod selftest;
 mod settings;
 mod sound;
 mod state;
-mod transcriber;
+#[doc(hidden)]
+pub mod transcriber; // public only for examples/accuracy.rs
 mod tray;
 mod updater;
 mod worker;
@@ -81,6 +84,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     init_logging(&paths);
     log::info!("Mnemo {} starting, data in {}", env!("CARGO_PKG_VERSION"), paths.data.display());
 
+    // A restore chosen in Settings is applied here, before anything opens the database.
+    match backup::apply_pending_restore(&paths.data) {
+        Ok(true) => log::info!("restored a backup; previous data kept in {}", paths.data.join(backup::BEFORE_RESTORE).display()),
+        Ok(false) => {}
+        Err(e) => log::error!("restore failed: {e:#}"),
+    }
+    std::fs::create_dir_all(&paths.audio)?;
     let store = Store::open(&paths.db)?;
     let settings = Settings::load(&paths.settings);
     let _ = settings.save(&paths.settings);
@@ -135,6 +145,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     selftest::maybe_spawn(&handle);
     updater::spawn_background(handle.clone());
     reminders::spawn(handle.clone());
+    compress::spawn_backlog(&handle);
     Ok(())
 }
 
@@ -168,6 +179,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::list_memos,
             commands::search_memos,
+            commands::list_apps,
+            commands::backup_now,
+            commands::restore_backup,
+            commands::confirm_restore,
+            commands::cancel_restore,
             commands::get_memo,
             commands::update_transcript,
             commands::revert_transcript,

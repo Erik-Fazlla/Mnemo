@@ -83,7 +83,8 @@ pub fn sync_memo(st: &AppState, id: &str) -> Result<Outcome> {
 
     // Audio: embed a copy inside the folder, or link to Mnemo's own file.
     let mut audio_copy = None;
-    let rel = format!("audio/{}.wav", memo.id);
+    let ext = Path::new(&memo.audio_path).extension().and_then(|e| e.to_str()).unwrap_or("wav").to_ascii_lowercase();
+    let rel = format!("audio/{}.{ext}", memo.id);
     let src_audio = st.paths.resolve(&memo.audio_path);
     let abs_audio = src_audio.to_string_lossy().into_owned();
     let link = if memo.audio_path.is_empty() {
@@ -142,6 +143,12 @@ pub fn sync_memo(st: &AppState, id: &str) -> Result<Outcome> {
     }
 
     write_atomic(&target, content.as_bytes())?;
+    // The note now embeds the new copy (e.g. .ogg after compression): drop the old one.
+    if let Some(old) = prev.as_ref().and_then(|r| r.audio_copy.as_ref()) {
+        if audio_copy.as_ref() != Some(old) {
+            let _ = std::fs::remove_file(old);
+        }
+    }
     store_record(st, id, &target, &hash, audio_copy)?;
     Ok(Outcome::Written)
 }
@@ -153,7 +160,7 @@ fn copy_audio_file(src: &Path, dest: &Path) -> Result<PathBuf> {
         return Ok(dest.to_path_buf());
     }
     std::fs::create_dir_all(dest.parent().expect("audio dir"))?;
-    let tmp = dest.with_extension("wav.tmp");
+    let tmp = dest.with_extension("part");
     std::fs::copy(src, &tmp).context("copy audio")?;
     std::fs::rename(&tmp, dest).context("place audio")?;
     Ok(dest.to_path_buf())

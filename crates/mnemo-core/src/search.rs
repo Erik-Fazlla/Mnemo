@@ -14,6 +14,16 @@ pub fn normalize(text: &str) -> String {
     stripped.nfc().collect()
 }
 
+/// The normalized words of a search query (letters and digits only, so they are safe to put
+/// inside FTS5 quotes and LIKE patterns).
+pub fn terms(input: &str) -> Vec<String> {
+    normalize(input)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 /// Build an FTS5 MATCH expression from free user input: every word must match, each as a prefix.
 /// Quotes every token so user punctuation can never become FTS5 syntax.
 pub fn fts_query(input: &str) -> Option<String> {
