@@ -2,20 +2,7 @@ import { useEffect, useState } from "react";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, type AppStatus, type Settings } from "./api";
-
-const MODIFIERS = new Set(["Control", "Shift", "Alt", "Meta"]);
-
-/** Turn a keydown into a Tauri accelerator string like "Ctrl+Alt+Space". */
-export function acceleratorFrom(e: Pick<KeyboardEvent, "ctrlKey" | "altKey" | "shiftKey" | "metaKey" | "key" | "code">): string | null {
-  if (MODIFIERS.has(e.key)) return null;
-  const mods = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Super"].filter(Boolean) as string[];
-  let key = e.code;
-  if (/^Key[A-Z]$/.test(key)) key = key.slice(3);
-  else if (/^Digit\d$/.test(key)) key = key.slice(5);
-  const isFn = /^F\d{1,2}$/.test(key);
-  if (!mods.length && !isFn) return null; // a bare letter would fire while typing everywhere
-  return [...mods, key].join("+");
-}
+import { acceleratorFrom, hotkeyLabel, mouseHotkeyFrom, type Capture } from "./hotkey";
 
 export function SettingsDialog({
   onClose,
@@ -32,6 +19,7 @@ export function SettingsDialog({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
+  const [hotkeyHint, setHotkeyHint] = useState<string | null>(null);
 
   useEffect(() => {
     api.settings().then(setS);
@@ -48,6 +36,16 @@ export function SettingsDialog({
 
   if (!s) return null;
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS({ ...s, [k]: v });
+  const apply = (c: Capture, input: HTMLInputElement) => {
+    if (!c) return;
+    if ("error" in c) {
+      setHotkeyHint(c.error);
+      return;
+    }
+    setHotkeyHint(null);
+    set("hotkey", c.hotkey);
+    input.blur();
+  };
 
   const save = async () => {
     setBusy(true);
@@ -76,8 +74,11 @@ export function SettingsDialog({
           <input
             readOnly
             className={`hotkey ${capturing ? "capturing" : ""}`}
-            value={capturing ? "Press the new shortcut…" : s.hotkey}
-            onFocus={() => setCapturing(true)}
+            value={capturing ? "Press a key combo or a mouse button…" : hotkeyLabel(s.hotkey)}
+            onFocus={() => {
+              setCapturing(true);
+              setHotkeyHint(null);
+            }}
             onBlur={() => setCapturing(false)}
             onKeyDown={(e) => {
               e.preventDefault();
@@ -85,14 +86,18 @@ export function SettingsDialog({
                 (e.target as HTMLInputElement).blur();
                 return;
               }
-              const acc = acceleratorFrom(e.nativeEvent);
-              if (acc) {
-                set("hotkey", acc);
-                (e.target as HTMLInputElement).blur();
-              }
+              apply(acceleratorFrom(e.nativeEvent), e.target as HTMLInputElement);
             }}
+            onMouseDown={(e) => {
+              if (!capturing || e.button === 0 || e.button === 2) return;
+              e.preventDefault();
+              apply(mouseHotkeyFrom(e.nativeEvent), e.target as HTMLInputElement);
+            }}
+            onMouseUp={(e) => e.button !== 0 && e.preventDefault()}
+            onAuxClick={(e) => e.preventDefault()}
           />
-          <small>Hold it while you talk, or tap to start and tap again to stop. Esc cancels a recording.</small>
+          {hotkeyHint && <small className="form-error">{hotkeyHint}</small>}
+          <small>Hold it while you talk, or tap to start and tap again to stop. Esc cancels a recording. Mouse side buttons and the middle button work too; click here, then press one.</small>
         </label>
 
         <label className="field">

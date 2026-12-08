@@ -5,6 +5,7 @@ use crate::recorder::Recorder;
 use crate::state::{lock, now_ms, year_month, Active, AppState, Input};
 use crate::tray::{self, TrayState};
 use mnemo_core::hotkey::{Action, Mode};
+use mnemo_core::mouse::MouseBinding;
 use serde::Serialize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -235,24 +236,60 @@ fn hide_overlay(app: &AppHandle) {
     }
 }
 
-/// (Re)register the record hotkey. On failure the previous hotkey stays active.
-pub fn register_hotkey(app: &AppHandle, new: &str, old: Option<&str>) -> anyhow::Result<()> {
-    let gs = app.global_shortcut();
-    let parsed: Shortcut = new.parse().map_err(|e| anyhow::anyhow!("'{new}' is not a valid shortcut: {e}"))?;
-    if let Some(old) = old {
-        if let Ok(o) = old.parse::<Shortcut>() {
-            if o == parsed {
-                return Ok(());
-            }
-            let _ = gs.unregister(o);
+enum Binding {
+    Key(Shortcut),
+    Mouse(MouseBinding),
+}
+
+fn parse_binding(s: &str) -> anyhow::Result<Binding> {
+    if let Some(m) = MouseBinding::parse(s) {
+        return Ok(Binding::Mouse(m));
+    }
+    s.parse::<Shortcut>().map(Binding::Key).map_err(|e| anyhow::anyhow!("'{s}' is not a valid shortcut: {e}"))
+}
+
+fn activate(app: &AppHandle, b: &Binding) -> anyhow::Result<()> {
+    match b {
+        Binding::Key(k) => app
+            .global_shortcut()
+            .register(*k)
+            .map_err(|e| anyhow::anyhow!("could not register this shortcut (another app may be using it): {e}")),
+        Binding::Mouse(m) => crate::mouse_hook::set(app, Some(*m)),
+    }
+}
+
+fn deactivate(app: &AppHandle, b: &Binding) {
+    match b {
+        Binding::Key(k) => {
+            let _ = app.global_shortcut().unregister(*k);
+        }
+        Binding::Mouse(_) => {
+            let _ = crate::mouse_hook::set(app, None);
         }
     }
-    let result = gs.register(parsed);
-    if let Err(e) = result {
-        if let Some(old) = old {
-            let _ = gs.register(old);
+}
+
+/// (Re)register the record hotkey: a keyboard shortcut or a mouse button. On failure the
+/// previous hotkey stays active.
+pub fn register_hotkey(app: &AppHandle, new: &str, old: Option<&str>) -> anyhow::Result<()> {
+    let nb = parse_binding(new)?;
+    let ob = old.and_then(|o| parse_binding(o).ok());
+    let same = match (&nb, &ob) {
+        (Binding::Key(a), Some(Binding::Key(b))) => a == b,
+        (Binding::Mouse(a), Some(Binding::Mouse(b))) => a == b,
+        _ => false,
+    };
+    if same {
+        return Ok(());
+    }
+    if let Some(o) = &ob {
+        deactivate(app, o);
+    }
+    if let Err(e) = activate(app, &nb) {
+        if let Some(o) = &ob {
+            let _ = activate(app, o);
         }
-        anyhow::bail!("could not register '{new}' (another app may be using it): {e}");
+        return Err(e.context(format!("could not use '{new}'")));
     }
     Ok(())
 }

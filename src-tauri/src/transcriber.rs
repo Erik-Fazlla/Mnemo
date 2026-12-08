@@ -48,6 +48,17 @@ fn el_or_en(probs: &[f32]) -> Option<&'static str> {
     }
 }
 
+/// GPU builds: make sure the CUDA DLLs load before using the GPU. A DLL that is missing at
+/// transcription time would otherwise kill the process (a delay-load fault, not a Rust error).
+fn gpu_dlls_ok() -> bool {
+    #[cfg(all(windows, feature = "cuda"))]
+    if let Err(e) = crate::cuda_dll::preflight() {
+        log::warn!("GPU unavailable, transcribing on the CPU: {e}");
+        return false;
+    }
+    true
+}
+
 pub struct Whisper {
     ctx: WhisperContext,
     model_id: String,
@@ -60,7 +71,7 @@ impl Whisper {
     pub fn load(path: &std::path::Path, model_id: &str) -> Result<Self> {
         let p = path.to_str().ok_or_else(|| anyhow!("model path is not valid UTF-8"))?;
         // MNEMO_FORCE_CPU=1 runs the CPU path on a GPU build (diagnostics, or a busy GPU).
-        let gpu_built = cfg!(feature = "cuda") && std::env::var_os("MNEMO_FORCE_CPU").is_none();
+        let gpu_built = cfg!(feature = "cuda") && std::env::var_os("MNEMO_FORCE_CPU").is_none() && gpu_dlls_ok();
         let mut params = WhisperContextParameters::default();
         params.use_gpu(gpu_built);
         let make = |ctx, gpu| Self { ctx, model_id: model_id.into(), gpu, last_lang: "el" };

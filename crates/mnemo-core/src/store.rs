@@ -464,9 +464,15 @@ impl Store {
     pub fn recover(&self) -> Result<Recovery> {
         let mut stmt = self.conn.prepare("SELECT id, audio_path FROM memos WHERE status='recording'")?;
         let unfinished = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<_>>>()?;
-        let requeued = self
-            .conn
-            .execute("UPDATE memos SET status='recorded', attempts=MAX(attempts-1, 0) WHERE status='transcribing'", [])?;
+        // A memo left 'transcribing' means the process died mid-transcription. That attempt
+        // counts, so a memo that crashes the app every time ends up 'failed' instead of
+        // crashing every start.
+        self.conn.execute(
+            "UPDATE memos SET status='failed', error='Mnemo closed while transcribing this memo'
+             WHERE status='transcribing' AND attempts >= ?1",
+            params![MAX_AUTO_ATTEMPTS],
+        )?;
+        let requeued = self.conn.execute("UPDATE memos SET status='recorded' WHERE status='transcribing'", [])?;
         Ok(Recovery { unfinished_recordings: unfinished, requeued_transcriptions: requeued })
     }
 }
@@ -551,7 +557,24 @@ mod tests {
         assert_eq!(r.unfinished_recordings, vec![("rec".to_string(), "rec.wav".to_string())]);
         assert_eq!(r.requeued_transcriptions, 1);
         let job = s.claim_next_job().unwrap().unwrap();
-        assert_eq!((job.id.as_str(), job.attempts), ("tx", 1), "crash does not burn an attempt");
+        assert_eq!((job.id.as_str(), job.attempts), ("tx", 2), "a crash counts as an attempt");
+    }
+
+    #[test]
+    fn memo_that_keeps_crashing_the_app_ends_up_failed() {
+        let s = Store::open_in_memory().unwrap();
+        s.create_memo("tx", 1, "tx.wav", None).unwrap();
+        s.mark_recorded("tx", 1).unwrap();
+        for _ in 0..MAX_AUTO_ATTEMPTS {
+            s.claim_next_job().unwrap().unwrap(); // crash mid-transcription
+            s.recover().unwrap();
+        }
+        assert!(s.claim_next_job().unwrap().is_none(), "no crash loop on the next start");
+        let m = s.get("tx").unwrap().unwrap();
+        assert_eq!(m.status, Status::Failed);
+        assert!(m.error.unwrap().contains("closed while transcribing"));
+        s.retry("tx").unwrap();
+        assert!(s.claim_next_job().unwrap().is_some(), "manual retry still works");
     }
 
     #[test]

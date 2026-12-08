@@ -1,8 +1,10 @@
 mod commands;
 mod context;
+pub mod cuda_dll;
 mod controller;
 mod exporter;
 mod model;
+mod mouse_hook;
 mod recorder;
 mod selftest;
 mod settings;
