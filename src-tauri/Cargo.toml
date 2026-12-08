@@ -1,6 +1,6 @@
 [package]
 name = "mnemo"
-version = "0.2.1"
+version = "0.3.0"
 description = "Mnemo: private offline voice thought inbox"
 edition.workspace = true
 license.workspace = true
@@ -41,6 +41,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_Media_Audio",
 ] }
 tauri-plugin-updater = "2"
+tauri-plugin-notification = "2"
 
 [dev-dependencies]
 tempfile = "3"

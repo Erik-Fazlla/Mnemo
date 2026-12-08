@@ -6,11 +6,12 @@ Press a global hotkey from any app, speak, and Mnemo saves the audio first, tran
 GPU (Greek and English, including both mixed), and files it in a searchable library with the date and time.
 No account, no cloud, no subscription.
 
-> Status: v0.2. Works end to end on an NVIDIA GPU (self-tested); not yet used day-to-day with a real microphone by its author.
+> Status: v0.3. In daily use by its author on an NVIDIA GPU. Download the installer from [Releases](https://github.com/Erik-Fazlla/mnemo/releases).
 
 ## How it works
 
-- **Hold** the hotkey to record while held, or **tap** it to start and tap again to stop.
+- **Hold** the hotkey to record while held, or **tap** it to start and tap again to stop. The hotkey
+  can be a key combination or a mouse button (middle, back or forward).
 - A small overlay and a red tray icon show it is recording.
 - Audio is written to disk before anything else, so a thought survives a failed transcription or a crash.
 - Library: list by day, playback, edit the text (the original transcript is kept), delete to Trash, and
@@ -19,6 +20,11 @@ No account, no cloud, no subscription.
 - **Export to Obsidian / Markdown:** one note per memo (date, length, the app you were in, transcript,
   audio link or embedded copy), kept in sync automatically. Notes you edit in Obsidian are never
   overwritten or deleted.
+- **Reminders:** say "remind me tomorrow at 9 to call Nikos" or «θύμισέ μου την Παρασκευή στις 5 να
+  πληρώσω το νοίκι» and Mnemo shows a Windows notification at that time. Also "in 20 minutes", "tonight",
+  "on Friday", "σε μισή ώρα", «απόψε», «μεθαύριο το πρωί»... Or set one by hand on any memo. A reminder
+  that came due while the PC was off shows at the next start.
+- **Updates itself** from GitHub Releases (signed; can be turned off in Settings).
 - Short start/stop sound, a "today" count in the tray tooltip, `Delete` / `Ctrl+Z` in the list.
 - Runs quietly in the tray and can start with Windows.
 
@@ -62,9 +68,25 @@ npm run build:gpu               # NVIDIA installer in target/release/bundle/nsis
 npm run build:cpu               # CPU-only installer (clang-cl via scripts/cpu-env.cmd) in target-cpu/release/bundle/nsis
 ```
 
+### Releasing
+
+Updates are signed with the updater key in `%USERPROFILE%\.tauri\mnemo-updater.key` (never committed;
+the public key is in `tauri.conf.json`). Losing it means installed copies can no longer update.
+
+```powershell
+$env:TAURI_SIGNING_PRIVATE_KEY = Get-Content -Raw "$env:USERPROFILE\.tauri\mnemo-updater.key"
+$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
+npm run build:gpu; npm run build:cpu
+node scripts/release.mjs "What changed"     # -> release/<version>/ with latest.json + latest-cpu.json
+gh release create v<version> release/<version>/*
+```
+
+The GPU build updates from `latest.json`, the CPU build from `latest-cpu.json`.
+
 Unattended end-to-end check: `MNEMO_SELFTEST=1` records ~4 s from the microphone, waits for the
 transcript and writes `selftest.json` to the data folder; add `MNEMO_SELFTEST_WAV=<16 kHz mono wav>` to
-transcribe a file instead.
+transcribe a file instead. `MNEMO_SELFTEST_UPDATE=1` instead checks GitHub for a newer version and
+downloads it, which verifies its signature. Self-test runs may run beside an open Mnemo.
 
 Data lives in `%APPDATA%\com.erikfazlla.mnemo` (database, audio, model, settings, log).
 

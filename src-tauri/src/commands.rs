@@ -3,7 +3,8 @@
 use crate::model::{self, ModelInfo};
 use crate::settings::Settings;
 use crate::state::{lock, now_ms, AppState, Input};
-use mnemo_core::store::{Context, Memo};
+use mnemo_core::store::{Context, Memo, Reminder};
+use std::collections::HashMap;
 use serde::Serialize;
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -27,6 +28,21 @@ pub struct MemoDto {
     pub error: Option<String>,
     pub edited: bool,
     pub audio_path: String,
+    pub reminder: Option<ReminderDto>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReminderDto {
+    pub due_at: i64,
+    pub source: String,
+    pub fired: bool,
+}
+
+impl From<Reminder> for ReminderDto {
+    fn from(r: Reminder) -> Self {
+        Self { due_at: r.due_at, source: r.source, fired: r.fired_at.is_some() }
+    }
 }
 
 #[derive(Serialize)]
@@ -51,8 +67,9 @@ impl From<Context> for ContextDto {
     }
 }
 
-fn dto(st: &AppState, m: Memo) -> MemoDto {
+fn dto(st: &AppState, m: Memo, reminder: Option<Reminder>) -> MemoDto {
     MemoDto {
+        reminder: reminder.map(ReminderDto::from),
         // Typed notes have no audio.
         audio_path: if m.audio_path.is_empty() {
             String::new()
@@ -71,16 +88,26 @@ fn dto(st: &AppState, m: Memo) -> MemoDto {
     }
 }
 
+fn reminder_map(store: &mnemo_core::store::Store) -> CmdResult<HashMap<String, Reminder>> {
+    Ok(store.reminders().map_err(err)?.into_iter().map(|r| (r.memo_id.clone(), r)).collect())
+}
+
 #[tauri::command]
 pub fn list_memos(st: State<AppState>, limit: Option<i64>, offset: Option<i64>) -> CmdResult<Vec<MemoDto>> {
-    let rows = lock(&st.store).list(limit.unwrap_or(500), offset.unwrap_or(0)).map_err(err)?;
-    Ok(rows.into_iter().map(|m| dto(&st, m)).collect())
+    let (rows, mut rem) = {
+        let store = lock(&st.store);
+        (store.list(limit.unwrap_or(500), offset.unwrap_or(0)).map_err(err)?, reminder_map(&store)?)
+    };
+    Ok(rows.into_iter().map(|m| { let r = rem.remove(&m.id); dto(&st, m, r) }).collect())
 }
 
 #[tauri::command]
 pub fn search_memos(st: State<AppState>, query: String) -> CmdResult<Vec<MemoDto>> {
-    let rows = lock(&st.store).search(&query, 500).map_err(err)?;
-    Ok(rows.into_iter().map(|m| dto(&st, m)).collect())
+    let (rows, mut rem) = {
+        let store = lock(&st.store);
+        (store.search(&query, 500).map_err(err)?, reminder_map(&store)?)
+    };
+    Ok(rows.into_iter().map(|m| { let r = rem.remove(&m.id); dto(&st, m, r) }).collect())
 }
 
 #[tauri::command]
@@ -89,13 +116,18 @@ pub fn get_memo(st: State<AppState>, id: String) -> CmdResult<Option<MemoDetail>
     let Some(m) = store.get(&id).map_err(err)? else { return Ok(None) };
     let context = store.context(&id).map_err(err)?.map(ContextDto::from);
     let transcript_raw = m.transcript_raw.clone();
+    let reminder = store.reminder(&id).map_err(err)?;
     drop(store);
-    Ok(Some(MemoDetail { memo: dto(&st, m), transcript_raw, context }))
+    Ok(Some(MemoDetail { memo: dto(&st, m, reminder), transcript_raw, context }))
 }
 
 #[tauri::command]
 pub fn update_transcript(app: AppHandle, st: State<AppState>, id: String, text: String) -> CmdResult<()> {
-    lock(&st.store).edit_transcript(&id, &text, now_ms()).map_err(err)?;
+    {
+        let store = lock(&st.store);
+        store.edit_transcript(&id, &text, now_ms()).map_err(err)?;
+        crate::reminders::sync_from_text(&store, &id, &text);
+    }
     crate::exporter::sync_in_background(&app, &id);
     let _ = app.emit("memos-changed", ());
     Ok(())
@@ -103,7 +135,13 @@ pub fn update_transcript(app: AppHandle, st: State<AppState>, id: String, text: 
 
 #[tauri::command]
 pub fn revert_transcript(app: AppHandle, st: State<AppState>, id: String) -> CmdResult<()> {
-    lock(&st.store).revert_transcript(&id).map_err(err)?;
+    {
+        let store = lock(&st.store);
+        store.revert_transcript(&id).map_err(err)?;
+        if let Some(t) = store.get(&id).map_err(err)?.and_then(|m| m.transcript) {
+            crate::reminders::sync_from_text(&store, &id, &t);
+        }
+    }
     crate::exporter::sync_in_background(&app, &id);
     let _ = app.emit("memos-changed", ());
     Ok(())
@@ -120,7 +158,7 @@ pub fn delete_memo(app: AppHandle, st: State<AppState>, id: String) -> CmdResult
 #[tauri::command]
 pub fn list_trash(st: State<AppState>) -> CmdResult<Vec<MemoDto>> {
     let rows = lock(&st.store).list_trash(500).map_err(err)?;
-    Ok(rows.into_iter().map(|m| dto(&st, m)).collect())
+    Ok(rows.into_iter().map(|m| dto(&st, m, None)).collect())
 }
 
 #[tauri::command]
@@ -295,4 +333,18 @@ pub async fn check_update(app: AppHandle) -> CmdResult<Option<crate::updater::Up
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> CmdResult<()> {
     crate::updater::install(&app).await.map_err(|e| format!("{e:#}"))
+}
+
+/// Set a reminder by hand (it then wins over what the memo says), or remove it (dueAt = null).
+#[tauri::command]
+pub fn set_reminder(app: AppHandle, st: State<AppState>, id: String, due_at: Option<i64>) -> CmdResult<()> {
+    let store = lock(&st.store);
+    match due_at {
+        Some(t) if t <= now_ms() => return Err("Pick a time in the future.".into()),
+        Some(t) => store.set_reminder(&id, t, "manual").map_err(err)?,
+        None => store.clear_reminder(&id).map_err(err)?,
+    }
+    drop(store);
+    let _ = app.emit("memos-changed", ());
+    Ok(())
 }

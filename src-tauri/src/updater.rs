@@ -70,3 +70,22 @@ pub fn spawn_background(app: AppHandle) {
         }
     });
 }
+
+/// Self-test (MNEMO_SELFTEST_UPDATE=1): find the update and download it. `download` checks the
+/// signature against the public key built into this version, so a pass proves the whole chain
+/// up to running the installer.
+pub async fn selftest(app: &AppHandle) -> anyhow::Result<serde_json::Value> {
+    let current = app.package_info().version.to_string();
+    let Some(update) = find(app).await? else {
+        return Ok(serde_json::json!({ "ok": true, "current": current, "update": null }));
+    };
+    let bytes = update.download(|_, _| {}, || {}).await?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "current": current,
+        "update": update.version,
+        "url": update.download_url.to_string(),
+        "downloadedBytes": bytes.len(),
+        "signatureVerified": true,
+    }))
+}

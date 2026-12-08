@@ -411,7 +411,7 @@ function tomorrowMorning(now = Date.now()): number {
   return d.getTime();
 }
 
-function ReminderBar({ memo, toast }: { memo: MemoDetail; toast: (t: string) => void }) {
+function ReminderBar({ memo, toast, onChanged }: { memo: MemoDetail; toast: (t: string) => void; onChanged: () => void }) {
   const r = memo.reminder;
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState("");
@@ -419,6 +419,7 @@ function ReminderBar({ memo, toast }: { memo: MemoDetail; toast: (t: string) => 
     try {
       await api.setReminder(memo.id, dueAt);
       setEditing(false);
+      onChanged();
       if (dueAt) toast(`Reminder set for ${reminderLabel(dueAt)}`);
     } catch (e) {
       toast(String(e));
@@ -612,7 +613,7 @@ function Detail({
         </button>
       </header>
 
-      {(memo.status === "done" || memo.reminder) && <ReminderBar memo={memo} toast={toast} />}
+      {(memo.status === "done" || memo.reminder) && <ReminderBar memo={memo} toast={toast} onChanged={load} />}
 
       {memo.audioPath && <div className="player">
         <audio ref={audioRef} controls preload="metadata" src={audioSrc(memo.audioPath)} />

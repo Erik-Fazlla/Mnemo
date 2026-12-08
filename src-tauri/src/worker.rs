@@ -2,6 +2,7 @@
 //! model warm for 10 minutes after the last job, then unloads it to free GPU memory.
 //! A panic or a model that won't load never stops the worker: it logs, backs off and continues.
 
+use chrono::TimeZone;
 use crate::model;
 use crate::state::{lock, AppState};
 use crate::transcriber::{Options, Transcriber, Whisper};
@@ -132,6 +133,15 @@ fn run(app: AppHandle, wake: Receiver<()>) {
             match outcome {
                 Ok((tr, name)) => match store.complete_job(&job.id, &tr.text, tr.language.as_deref(), &name) {
                     Ok(()) => {
+                        if let Some(due) = crate::reminders::sync_from_text(&store, &job.id, &tr.text) {
+                            log::info!("reminder for {} set from the memo", job.id);
+                            let when = chrono::Local
+                                .timestamp_millis_opt(due)
+                                .single()
+                                .map(|d| d.format("%a %d %b, %H:%M").to_string())
+                                .unwrap_or_default();
+                            crate::controller::notice(&app, &format!("Reminder set for {when}"));
+                        }
                         drop(store);
                         crate::exporter::sync_in_background(&app, &job.id);
                     }

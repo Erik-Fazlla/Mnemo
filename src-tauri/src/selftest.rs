@@ -3,6 +3,9 @@
 //! - default: records ~4 s from the real microphone via the same path as the tray toggle
 //! - MNEMO_SELFTEST_WAV=<16 kHz mono PCM16 wav>: injects that file as a memo instead
 //!
+//! - MNEMO_SELFTEST_UPDATE=1: instead, checks GitHub for a newer version and downloads it,
+//!   which verifies its signature (nothing is installed)
+//!
 //! Waits for transcription (downloading the model first if needed), writes
 //! `<data>/selftest.json` and exits.
 
@@ -17,7 +20,12 @@ pub fn maybe_spawn(app: &AppHandle) {
     }
     let app = app.clone();
     std::thread::spawn(move || {
-        let report = run(&app).unwrap_or_else(|e| json!({ "ok": false, "error": format!("{e:#}") }));
+        let result = if std::env::var_os("MNEMO_SELFTEST_UPDATE").is_some() {
+            tauri::async_runtime::block_on(crate::updater::selftest(&app))
+        } else {
+            run(&app)
+        };
+        let report = result.unwrap_or_else(|e| json!({ "ok": false, "error": format!("{e:#}") }));
         let st = app.state::<AppState>();
         let out = st.paths.data.join("selftest.json");
         let _ = std::fs::write(&out, serde_json::to_vec_pretty(&report).unwrap_or_default());

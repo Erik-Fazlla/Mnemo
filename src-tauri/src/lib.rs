@@ -6,6 +6,7 @@ mod exporter;
 mod model;
 mod mouse_hook;
 mod recorder;
+mod reminders;
 mod selftest;
 mod settings;
 mod sound;
@@ -133,14 +134,21 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     selftest::maybe_spawn(&handle);
     updater::spawn_background(handle.clone());
+    reminders::spawn(handle.clone());
     Ok(())
 }
 
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+    let mut builder = tauri::Builder::default();
+    // Self-test runs (MNEMO_SELFTEST=1) may run beside a normal Mnemo, e.g. to check a new
+    // build on a PC where Mnemo is already open.
+    if std::env::var_os("MNEMO_SELFTEST").is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)));
+    }
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| controller::on_shortcut(app, shortcut, event.state))
@@ -176,6 +184,7 @@ pub fn run() {
             commands::save_settings,
             commands::download_model,
             commands::open_data_folder,
+            commands::set_reminder,
             commands::check_update,
             commands::install_update,
         ])
