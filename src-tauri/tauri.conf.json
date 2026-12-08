@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Mnemo",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "identifier": "com.erikfazlla.mnemo",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -48,8 +48,16 @@
       }
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVBN0U1Q0UwRDJGQzdCNzQKUldSMGUvelM0RngrV3Y3ODMwSmFUN2VCM1NsbEFoWGJTdEhKaWttL2RQYUZQcDNBZjExNEFUQ2kK",
+      "endpoints": ["https://github.com/Erik-Fazlla/mnemo/releases/latest/download/latest.json"],
+      "windows": { "installMode": "passive" }
+    }
+  },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": ["nsis"],
     "icon": [
       "icons/32x32.png",

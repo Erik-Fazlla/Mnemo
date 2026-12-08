@@ -17,6 +17,7 @@ const memos: Memo[] = [
     error: null,
     edited: false,
     audioPath: "",
+    reminder: null,
   },
   {
     id: "m2",
@@ -30,6 +31,7 @@ const memos: Memo[] = [
     error: null,
     edited: false,
     audioPath: "",
+    reminder: null,
   },
   {
     id: "m3",
@@ -42,6 +44,7 @@ const memos: Memo[] = [
     error: null,
     edited: true,
     audioPath: "",
+    reminder: null,
   },
   {
     id: "m4",
@@ -54,6 +57,7 @@ const memos: Memo[] = [
     error: "the speech model could not be loaded",
     edited: false,
     audioPath: "",
+    reminder: null,
   },
 ];
 
@@ -94,14 +98,23 @@ export function installDevMock() {
       case "list_trash":
         return [{ ...memos[2], id: "t1", status: "cancelled", transcript: null }];
       case "get_settings":
-        return { hotkey: "Ctrl+Shift+Space", language: "auto", captureContext: true, model: "large-v3-turbo-q8_0", vocabulary: "", exportFolder: "D:\\Obsidian Vault\\Mnemo", exportAuto: true, exportAudio: false, chime: true };
+        return { hotkey: "Ctrl+Shift+Space", language: "auto", captureContext: true, model: "large-v3-turbo-q8_0", vocabulary: "", exportFolder: "D:\\Obsidian Vault\\Mnemo", exportAuto: true, exportAudio: false, chime: true, checkUpdates: true };
       case "create_note": {
         const id = `n${Date.now()}`;
-        memos.unshift({ id, startedAt: Date.now(), durationMs: null, status: "done", transcript: "", language: null, engine: "typed", error: null, edited: false, audioPath: "" });
+        memos.unshift({ id, startedAt: Date.now(), durationMs: null, status: "done", transcript: "", language: null, engine: "typed", error: null, edited: false, audioPath: "", reminder: null });
         return id;
       }
       case "export_all":
         return { written: 3, unchanged: 0, keptUserEdits: 1, failed: 0, folder: "D:/Obsidian Vault/Mnemo" };
+      case "check_update":
+        return new URLSearchParams(location.search).has("update") ? { version: "0.3.0", current: "0.2.1", notes: null } : null;
+      case "plugin:app|version":
+        return "0.2.1";
+      case "set_reminder": {
+        const m = memos.find((x) => x.id === a.id);
+        if (m) m.reminder = a.dueAt ? { dueAt: Number(a.dueAt), source: "manual", fired: false } : null;
+        return null;
+      }
       case "plugin:event|listen":
         return 0;
       default:

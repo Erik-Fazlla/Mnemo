@@ -24,6 +24,8 @@ pub struct Settings {
     pub export_audio: bool,
     /// Play a short sound when recording starts and stops.
     pub chime: bool,
+    /// Check GitHub for new versions (a small JSON file; nothing about memos is sent).
+    pub check_updates: bool,
 }
 
 impl Default for Settings {
@@ -38,6 +40,7 @@ impl Default for Settings {
             export_auto: true,
             export_audio: false,
             chime: true,
+            check_updates: true,
         }
     }
 }

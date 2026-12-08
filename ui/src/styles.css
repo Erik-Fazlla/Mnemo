@@ -349,6 +349,16 @@ mark {
   color: var(--rec);
   background: var(--fail-soft);
 }
+.chip + .chip {
+  margin-left: 6px;
+}
+.chip.bell {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
 .chip.edited {
   color: var(--muted);
   background: var(--surface-2);
@@ -478,6 +488,47 @@ kbd {
   background: var(--accent-soft);
   color: var(--text);
   font-weight: 600;
+}
+
+.reminder-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.reminder-bar > svg {
+  flex: none;
+  color: var(--muted);
+}
+.reminder-bar.on {
+  background: var(--accent-soft);
+}
+.reminder-bar.on > svg {
+  color: var(--accent-strong);
+}
+.reminder-bar.empty {
+  background: none;
+  padding: 0 2px;
+}
+.reminder-bar.empty .link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.reminder-bar .spacer {
+  flex: 1;
+}
+.reminder-bar input[type="datetime-local"] {
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 5px 8px;
+  color-scheme: light dark;
 }
 
 .callout {

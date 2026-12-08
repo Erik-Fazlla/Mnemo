@@ -12,6 +12,7 @@ mod sound;
 mod state;
 mod transcriber;
 mod tray;
+mod updater;
 mod worker;
 
 use mnemo_core::hotkey::HotkeyMachine;
@@ -131,6 +132,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     selftest::maybe_spawn(&handle);
+    updater::spawn_background(handle.clone());
     Ok(())
 }
 
@@ -138,6 +140,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| controller::on_shortcut(app, shortcut, event.state))
@@ -173,6 +176,8 @@ pub fn run() {
             commands::save_settings,
             commands::download_model,
             commands::open_data_folder,
+            commands::check_update,
+            commands::install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mnemo");

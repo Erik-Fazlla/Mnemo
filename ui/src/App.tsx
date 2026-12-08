@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, audioSrc, type AppStatus, type Memo, type MemoDetail, type ModelProgress, type RecorderEvent } from "./api";
-import { bytes, dayLabel as dayLabelShort, duration, fullDate, groupByDay, highlight, languageName, preview, timeLabel } from "./format";
+import { api, audioSrc, type AppStatus, type Memo, type MemoDetail, type ModelProgress, type RecorderEvent, type UpdateInfo } from "./api";
+import { bytes, dayLabel as dayLabelShort, duration, fromLocalInput, fullDate, groupByDay, highlight, languageName, preview, reminderLabel, timeLabel, toLocalInput } from "./format";
 import { SettingsDialog } from "./Settings";
 
 interface Toast {
@@ -20,6 +20,8 @@ export function App() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
+  const [update, setUpdate] = useState<UpdateInfo | null>(null);
+  const [installing, setInstalling] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const queryRef = useRef(query);
   queryRef.current = query;
@@ -59,6 +61,7 @@ export function App() {
         if (e.payload.state === "error") toast(`Model download failed: ${e.payload.error}`);
       }),
       listen<string>("notice", (e) => toast(e.payload)),
+      listen<UpdateInfo>("update-available", (e) => setUpdate(e.payload)),
     ];
     return () => subs.forEach((p) => p.then((un) => un()));
   }, [reload, toast]);
@@ -194,6 +197,37 @@ export function App() {
         </button>
       </header>
 
+      {update && (
+        <div className="banner">
+          <div>
+            <strong>Mnemo {update.version} is available.</strong>
+            <span>
+              {installing
+                ? "Downloading… Mnemo restarts by itself when the update is installed."
+                : "It installs in a few seconds and keeps all your memos and settings."}
+            </span>
+          </div>
+          <button className="ghost" onClick={() => setUpdate(null)} disabled={installing}>
+            Later
+          </button>
+          <button
+            className="primary"
+            disabled={installing}
+            onClick={async () => {
+              setInstalling(true);
+              try {
+                await api.installUpdate();
+              } catch (e) {
+                toast(String(e));
+                setInstalling(false);
+              }
+            }}
+          >
+            Install and restart
+          </button>
+        </div>
+      )}
+
       {modelMissing && (
         <div className="banner">
           <div>
@@ -242,6 +276,11 @@ export function App() {
                     <span className="time">{timeLabel(m.startedAt)}</span>
                     <span className="len">{duration(m.durationMs)}</span>
                     <StatusChip memo={m} />
+                    {m.reminder && !m.reminder.fired && (
+                      <span className="chip bell" title={`Reminder: ${reminderLabel(m.reminder.dueAt)}`}>
+                        <BellIcon /> {reminderLabel(m.reminder.dueAt)}
+                      </span>
+                    )}
                   </div>
                   <div className="row-text">
                     {m.transcript ? (
@@ -349,6 +388,107 @@ function EmptyList({ searching, hotkey }: { searching: boolean; hotkey?: string 
         Press <kbd>{hotkey ?? "Ctrl+Alt+Space"}</kbd> anywhere: hold it while you talk, or tap once to start and again
         to stop.
       </p>
+    </div>
+  );
+}
+
+function BellIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+      <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+    </svg>
+  );
+}
+
+const HOUR = 60 * 60 * 1000;
+
+/** Next 09:00 after now (tomorrow morning). */
+function tomorrowMorning(now = Date.now()): number {
+  const d = new Date(now);
+  d.setDate(d.getDate() + 1);
+  d.setHours(9, 0, 0, 0);
+  return d.getTime();
+}
+
+function ReminderBar({ memo, toast }: { memo: MemoDetail; toast: (t: string) => void }) {
+  const r = memo.reminder;
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState("");
+  const set = async (dueAt: number | null) => {
+    try {
+      await api.setReminder(memo.id, dueAt);
+      setEditing(false);
+      if (dueAt) toast(`Reminder set for ${reminderLabel(dueAt)}`);
+    } catch (e) {
+      toast(String(e));
+    }
+  };
+  const startEdit = () => {
+    setValue(toLocalInput(r && !r.fired ? r.dueAt : tomorrowMorning()));
+    setEditing(true);
+  };
+
+  if (editing) {
+    const due = fromLocalInput(value);
+    return (
+      <div className="reminder-bar">
+        <BellIcon />
+        <input type="datetime-local" value={value} onChange={(e) => setValue(e.target.value)} aria-label="Remind me at" autoFocus />
+        <button className="primary" disabled={!due || due <= Date.now()} onClick={() => due && set(due)}>
+          Set reminder
+        </button>
+        <button className="ghost" onClick={() => setEditing(false)}>
+          Cancel
+        </button>
+      </div>
+    );
+  }
+  if (!r) {
+    return (
+      <div className="reminder-bar empty">
+        <button className="link" onClick={startEdit}>
+          <BellIcon /> Add a reminder
+        </button>
+        <span className="muted small">or say “remind me tomorrow at 9…” / «θύμισέ μου αύριο στις 9…» in a memo</span>
+      </div>
+    );
+  }
+  if (r.fired) {
+    return (
+      <div className="reminder-bar fired">
+        <BellIcon />
+        <span>Reminded {reminderLabel(r.dueAt)}</span>
+        <span className="spacer" />
+        <button className="ghost" onClick={() => set(Date.now() + HOUR)}>
+          Again in 1 hour
+        </button>
+        <button className="ghost" onClick={() => set(tomorrowMorning())}>
+          Tomorrow 9:00
+        </button>
+        <button className="link" onClick={startEdit}>
+          Other time…
+        </button>
+        <button className="link" onClick={() => set(null)}>
+          Clear
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="reminder-bar on">
+      <BellIcon />
+      <span>
+        Reminder <strong>{reminderLabel(r.dueAt)}</strong>
+        {r.source === "auto" && <span className="muted small"> · from what you said</span>}
+      </span>
+      <span className="spacer" />
+      <button className="link" onClick={startEdit}>
+        Change
+      </button>
+      <button className="link" onClick={() => set(null)}>
+        Remove
+      </button>
     </div>
   );
 }
@@ -471,6 +611,8 @@ function Detail({
           Delete
         </button>
       </header>
+
+      {(memo.status === "done" || memo.reminder) && <ReminderBar memo={memo} toast={toast} />}
 
       {memo.audioPath && <div className="player">
         <audio ref={audioRef} controls preload="metadata" src={audioSrc(memo.audioPath)} />

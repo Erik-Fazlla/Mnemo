@@ -8,6 +8,7 @@ description = "Mnemo core: recording state, storage, transcription queue (no UI)
 [dependencies]
 unicode-normalization = "0.1"
 rusqlite = { version = "0.32", features = ["bundled"] }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tempfile = "3"

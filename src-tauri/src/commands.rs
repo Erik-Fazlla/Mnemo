@@ -284,3 +284,15 @@ pub fn open_data_folder(st: State<AppState>) -> CmdResult<()> {
     std::process::Command::new("explorer").arg(&st.paths.data).spawn().map_err(err)?;
     Ok(())
 }
+
+/// Ask GitHub whether a newer Mnemo exists. None = up to date.
+#[tauri::command]
+pub async fn check_update(app: AppHandle) -> CmdResult<Option<crate::updater::UpdateInfo>> {
+    crate::updater::check(&app).await.map_err(|e| format!("Could not check for updates: {e:#}"))
+}
+
+/// Download, verify and install the update, then restart Mnemo.
+#[tauri::command]
+pub async fn install_update(app: AppHandle) -> CmdResult<()> {
+    crate::updater::install(&app).await.map_err(|e| format!("{e:#}"))
+}

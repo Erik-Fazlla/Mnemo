@@ -3,6 +3,7 @@
 pub mod export;
 pub mod hotkey;
 pub mod mouse;
+pub mod reminder;
 pub mod resample;
 pub mod search;
 pub mod store;

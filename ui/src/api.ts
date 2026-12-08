@@ -13,6 +13,14 @@ export interface Memo {
   error: string | null;
   edited: boolean;
   audioPath: string;
+  reminder: Reminder | null;
+}
+
+export interface Reminder {
+  dueAt: number;
+  /** "auto" = read from what you said; "manual" = set in the app. */
+  source: "auto" | "manual";
+  fired: boolean;
 }
 
 export interface MemoDetail extends Memo {
@@ -46,6 +54,13 @@ export interface Settings {
   exportAuto: boolean;
   exportAudio: boolean;
   chime: boolean;
+  checkUpdates: boolean;
+}
+
+export interface UpdateInfo {
+  version: string;
+  current: string;
+  notes: string | null;
 }
 
 export interface ExportSummary {
@@ -89,6 +104,9 @@ export const api = {
   saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { settings }),
   downloadModel: () => invoke<void>("download_model"),
   openDataFolder: () => invoke<void>("open_data_folder"),
+  setReminder: (id: string, dueAt: number | null) => invoke<void>("set_reminder", { id, dueAt }),
+  checkUpdate: () => invoke<UpdateInfo | null>("check_update"),
+  installUpdate: () => invoke<void>("install_update"),
 };
 
 export const audioSrc = (path: string) => convertFileSrc(path);

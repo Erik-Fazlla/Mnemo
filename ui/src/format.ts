@@ -108,3 +108,34 @@ export function languageName(code: string | null): string | null {
   if (!code) return null;
   return ({ el: "Greek", en: "English" } as Record<string, string>)[code] ?? code.toUpperCase();
 }
+
+/** When a reminder is due, relative to today: "Today 17:00", "Tomorrow 09:00", "Fri 11 Dec, 09:00". */
+export function reminderLabel(ts: number, now = Date.now()): string {
+  const diff = Math.round((startOfDay(ts) - startOfDay(now)) / DAY);
+  const time = timeLabel(ts);
+  if (diff === 0) return `Today ${time}`;
+  if (diff === 1) return `Tomorrow ${time}`;
+  if (diff === -1) return `Yesterday ${time}`;
+  const sameYear = new Date(ts).getFullYear() === new Date(now).getFullYear();
+  const day = new Date(ts).toLocaleDateString("en-GB", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    ...(sameYear ? {} : { year: "numeric" }),
+  });
+  return `${day}, ${time}`;
+}
+
+/** Value for <input type="datetime-local"> in local time. */
+export function toLocalInput(ts: number): string {
+  const d = new Date(ts);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** Parse a datetime-local value (local time). null when empty or invalid. */
+export function fromLocalInput(v: string): number | null {
+  if (!v) return null;
+  const t = new Date(v).getTime();
+  return Number.isNaN(t) ? null : t;
+}

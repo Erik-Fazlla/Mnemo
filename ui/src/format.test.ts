@@ -13,6 +13,7 @@ const memo = (id: string, startedAt: number): Memo => ({
   error: null,
   edited: false,
   audioPath: "",
+  reminder: null,
 });
 
 describe("format", () => {
@@ -57,5 +58,22 @@ describe("format", () => {
       { text: "app", hit: true },
     ]);
     expect(highlight("text", "")).toEqual([{ text: "text", hit: false }]);
+  });
+});
+
+import { fromLocalInput, reminderLabel, toLocalInput } from "./format";
+
+describe("reminders", () => {
+  const now = new Date(2026, 11, 9, 10, 15).getTime(); // Wed 9 Dec 2026, 10:15 local
+  it("labels due times relative to today", () => {
+    expect(reminderLabel(new Date(2026, 11, 9, 17, 0).getTime(), now)).toBe("Today 17:00");
+    expect(reminderLabel(new Date(2026, 11, 10, 9, 0).getTime(), now)).toBe("Tomorrow 09:00");
+    expect(reminderLabel(new Date(2026, 11, 11, 9, 0).getTime(), now)).toBe("Fri 11 Dec, 09:00");
+  });
+  it("round-trips the datetime-local input in local time", () => {
+    const t = new Date(2026, 11, 10, 9, 30).getTime();
+    expect(toLocalInput(t)).toBe("2026-12-10T09:30");
+    expect(fromLocalInput(toLocalInput(t))).toBe(t);
+    expect(fromLocalInput("")).toBeNull();
   });
 });

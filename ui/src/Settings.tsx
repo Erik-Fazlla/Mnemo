@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { open } from "@tauri-apps/plugin-dialog";
-import { api, type AppStatus, type Settings } from "./api";
+import { getVersion } from "@tauri-apps/api/app";
+import { api, type AppStatus, type Settings, type UpdateInfo } from "./api";
 import { acceleratorFrom, hotkeyLabel, mouseHotkeyFrom, type Capture } from "./hotkey";
 
 export function SettingsDialog({
@@ -20,10 +21,15 @@ export function SettingsDialog({
   const [busy, setBusy] = useState(false);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
   const [hotkeyHint, setHotkeyHint] = useState<string | null>(null);
+  const [version, setVersion] = useState("");
+  const [update, setUpdate] = useState<UpdateInfo | null | undefined>(undefined);
+  const [updateMsg, setUpdateMsg] = useState<string | null>(null);
+  const [updating, setUpdating] = useState(false);
 
   useEffect(() => {
     api.settings().then(setS);
     isEnabled().then(setAutostart).catch(() => setAutostart(false));
+    getVersion().then(setVersion).catch(() => setVersion(""));
   }, []);
 
   useEffect(() => {
@@ -45,6 +51,31 @@ export function SettingsDialog({
     setHotkeyHint(null);
     set("hotkey", c.hotkey);
     input.blur();
+  };
+
+  const checkNow = async () => {
+    setUpdating(true);
+    setUpdateMsg(null);
+    try {
+      const u = await api.checkUpdate();
+      setUpdate(u);
+      if (!u) setUpdateMsg("Mnemo is up to date.");
+    } catch (e) {
+      setUpdateMsg(String(e));
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  const installNow = async () => {
+    setUpdating(true);
+    setUpdateMsg("Downloading the update… Mnemo restarts when it is installed.");
+    try {
+      await api.installUpdate();
+    } catch (e) {
+      setUpdateMsg(String(e));
+      setUpdating(false);
+    }
   };
 
   const save = async () => {
@@ -210,6 +241,26 @@ export function SettingsDialog({
           <input type="checkbox" checked={autostart} onChange={(e) => setAutostart(e.target.checked)} />
           <span>Start Mnemo with Windows (quietly, in the tray)</span>
         </label>
+
+        <fieldset className="group">
+          <legend>Updates{version && <span className="muted"> · you have Mnemo {version}</span>}</legend>
+          <label className="check">
+            <input type="checkbox" checked={s.checkUpdates} onChange={(e) => set("checkUpdates", e.target.checked)} />
+            <span>Check for new versions automatically (fetches a small file from GitHub; nothing about your memos is sent)</span>
+          </label>
+          <div className="folder-row">
+            {update ? (
+              <button className="primary" onClick={installNow} disabled={updating}>
+                Install Mnemo {update.version} and restart
+              </button>
+            ) : (
+              <button className="ghost" onClick={checkNow} disabled={updating}>
+                {updating ? "Checking…" : "Check for updates now"}
+              </button>
+            )}
+            {updateMsg && <small>{updateMsg}</small>}
+          </div>
+        </fieldset>
 
         {error && <p className="form-error">{error}</p>}
 

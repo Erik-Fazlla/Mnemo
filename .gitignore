@@ -20,3 +20,5 @@ src-tauri/gen/
 
 # CPU (clang-cl) build output
 target-cpu/
+release/
+target-test/

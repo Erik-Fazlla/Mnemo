@@ -9,7 +9,7 @@ use crate::search;
 
 pub type Result<T> = rusqlite::Result<T>;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 pub const MAX_AUTO_ATTEMPTS: i64 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +76,20 @@ pub struct ExportRecord {
     pub hash: String,
     /// Absolute path of the copied audio, if audio is copied into the notes folder.
     pub audio_copy: Option<String>,
+}
+
+/// A memo's reminder. `source` is "auto" (read from the transcript) or "manual" (set in the app);
+/// a manual one is never replaced by what the transcript says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reminder {
+    pub memo_id: String,
+    pub due_at: i64,
+    pub source: String,
+    pub fired_at: Option<i64>,
+}
+
+fn reminder_from_row(r: &Row) -> Result<Reminder> {
+    Ok(Reminder { memo_id: r.get(0)?, due_at: r.get(1)?, source: r.get(2)?, fired_at: r.get(3)? })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -205,6 +219,21 @@ impl Store {
                     audio_copy TEXT
                 );
                 "#,
+            )?;
+        }
+        if version < 3 {
+            // v3: one reminder per memo, set from the transcript ("auto") or by hand ("manual").
+            // Each step is safe to repeat if a previous start stopped half-way.
+            let has_source: bool = conn
+                .prepare("SELECT 1 FROM pragma_table_info('reminders') WHERE name='source'")?
+                .exists([])?;
+            if !has_source {
+                conn.execute_batch("ALTER TABLE reminders ADD COLUMN source TEXT NOT NULL DEFAULT 'auto';")?;
+            }
+            conn.execute_batch(
+                "DELETE FROM reminders WHERE id NOT IN (SELECT MAX(id) FROM reminders GROUP BY memo_id);
+                 CREATE UNIQUE INDEX IF NOT EXISTS reminders_memo ON reminders(memo_id);
+                 CREATE INDEX IF NOT EXISTS reminders_due ON reminders(done_at, due_at);",
             )?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -413,6 +442,79 @@ impl Store {
             .optional()
     }
 
+    /// Set (or move) a memo's reminder. Moving it makes it pending again.
+    pub fn set_reminder(&self, memo_id: &str, due_at: i64, source: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO reminders(memo_id, due_at, text, source) VALUES (?1, ?2, '', ?3)
+             ON CONFLICT(memo_id) DO UPDATE SET due_at=excluded.due_at, source=excluded.source, done_at=NULL",
+            params![memo_id, due_at, source],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_reminder(&self, memo_id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM reminders WHERE memo_id=?1", params![memo_id])?;
+        Ok(())
+    }
+
+    pub fn reminder(&self, memo_id: &str) -> Result<Option<Reminder>> {
+        self.conn
+            .query_row(
+                "SELECT memo_id, due_at, source, done_at FROM reminders WHERE memo_id=?1",
+                params![memo_id],
+                reminder_from_row,
+            )
+            .optional()
+    }
+
+    /// Every reminder of a memo that is not in Trash (for marking the library list).
+    pub fn reminders(&self) -> Result<Vec<Reminder>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT r.memo_id, r.due_at, r.source, r.done_at FROM reminders r
+             JOIN memos m ON m.id = r.memo_id WHERE m.deleted_at IS NULL ORDER BY r.due_at",
+        )?;
+        let rows = stmt.query_map([], reminder_from_row)?.collect();
+        rows
+    }
+
+    /// Pending reminders due at or before `now`, oldest first, with their memo.
+    /// Reminders of memos in Trash never fire.
+    pub fn due_reminders(&self, now: i64) -> Result<Vec<(Reminder, Memo)>> {
+        let cols = MEMO_COLS.split(", ").map(|c| format!("m.{c}")).collect::<Vec<_>>().join(", ");
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT r.memo_id, r.due_at, r.source, r.done_at, {cols} FROM reminders r
+             JOIN memos m ON m.id = r.memo_id
+             WHERE r.done_at IS NULL AND r.due_at <= ?1 AND m.deleted_at IS NULL ORDER BY r.due_at"
+        ))?;
+        let rows = stmt
+            .query_map(params![now], |r| {
+                let rem = reminder_from_row(r)?;
+                let memo = Memo {
+                    id: r.get(4)?,
+                    started_at: r.get(5)?,
+                    duration_ms: r.get(6)?,
+                    audio_path: r.get(7)?,
+                    status: Status::parse(&r.get::<_, String>(8)?),
+                    transcript: r.get(9)?,
+                    transcript_raw: r.get(10)?,
+                    language: r.get(11)?,
+                    engine: r.get(12)?,
+                    error: r.get(13)?,
+                    attempts: r.get(14)?,
+                    edited_at: r.get(15)?,
+                    deleted_at: r.get(16)?,
+                };
+                Ok((rem, memo))
+            })?
+            .collect();
+        rows
+    }
+
+    pub fn mark_reminder_fired(&self, memo_id: &str, now: i64) -> Result<()> {
+        self.conn.execute("UPDATE reminders SET done_at=?2 WHERE memo_id=?1", params![memo_id, now])?;
+        Ok(())
+    }
+
     pub fn context(&self, id: &str) -> Result<Option<Context>> {
         self.conn
             .query_row(
@@ -558,6 +660,46 @@ mod tests {
         assert_eq!(r.requeued_transcriptions, 1);
         let job = s.claim_next_job().unwrap().unwrap();
         assert_eq!((job.id.as_str(), job.attempts), ("tx", 2), "a crash counts as an attempt");
+    }
+
+    #[test]
+    fn reminders_set_move_fire_and_skip_trash() {
+        let s = Store::open_in_memory().unwrap();
+        s.create_memo("a", 1, "a.wav", None).unwrap();
+        s.create_memo("b", 2, "b.wav", None).unwrap();
+        s.set_reminder("a", 100, "auto").unwrap();
+        s.set_reminder("b", 200, "manual").unwrap();
+        assert!(s.due_reminders(99).unwrap().is_empty());
+        let due = s.due_reminders(150).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!((due[0].0.memo_id.as_str(), due[0].1.id.as_str()), ("a", "a"));
+        s.mark_reminder_fired("a", 150).unwrap();
+        assert!(s.due_reminders(150).unwrap().is_empty(), "fires once");
+        assert_eq!(s.reminder("a").unwrap().unwrap().fired_at, Some(150));
+        s.set_reminder("a", 300, "manual").unwrap();
+        let r = s.reminder("a").unwrap().unwrap();
+        assert_eq!((r.due_at, r.source.as_str(), r.fired_at), (300, "manual", None), "moving re-arms it");
+        s.soft_delete("b", 5).unwrap();
+        assert!(s.due_reminders(1000).unwrap().iter().all(|(r, _)| r.memo_id != "b"), "Trash never fires");
+        assert_eq!(s.reminders().unwrap().len(), 1);
+        s.clear_reminder("a").unwrap();
+        assert!(s.reminder("a").unwrap().is_none());
+    }
+
+    #[test]
+    fn v3_migration_adds_reminder_source_on_an_old_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.db");
+        {
+            let s = Store::open(&path).unwrap();
+            s.conn.execute_batch("DROP INDEX reminders_memo; DROP INDEX reminders_due; ALTER TABLE reminders DROP COLUMN source; PRAGMA user_version=2;").unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        s.create_memo("a", 1, "a.wav", None).unwrap();
+        s.set_reminder("a", 10, "manual").unwrap();
+        assert_eq!(s.reminder("a").unwrap().unwrap().source, "manual");
+        drop(s);
+        Store::open(&path).unwrap(); // re-opening is harmless
     }
 
     #[test]
@@ -709,7 +851,7 @@ mod tests {
         assert_eq!(s.search("old", 10).unwrap().len(), 1);
         s.set_export("a", &ExportRecord { path: "p".into(), hash: "h".into(), audio_copy: None }).unwrap();
         let v: i64 = s.conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(v, 2);
+        assert_eq!(v, SCHEMA_VERSION);
     }
 
     #[test]
