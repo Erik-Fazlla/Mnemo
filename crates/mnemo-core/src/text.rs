@@ -62,9 +62,92 @@ pub fn collapse_repeats(text: &str) -> String {
     out.join(" ")
 }
 
+/// One dictionary entry: the right spelling, and what Whisper writes instead when it mishears it
+/// ("Obsidian" heard as "Oxideon", "Οψίντιαν").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Correction<'a> {
+    pub word: &'a str,
+    pub heard: &'a [String],
+}
+
+/// Folded form of one character for matching: lower case, no accents, final sigma as sigma.
+fn fold_char(c: char) -> String {
+    let mut b = [0u8; 4];
+    crate::search::normalize(c.encode_utf8(&mut b))
+}
+
+/// Replace misheard forms with the dictionary word. Matching ignores case and accents and only
+/// takes whole words/phrases, so "Rust" fixes "αράστ" but never the middle of "trusted".
+pub fn apply_corrections(text: &str, dict: &[Correction]) -> String {
+    // Folded characters, each with the byte range of the original character it came from.
+    let mut folded: Vec<(char, usize, usize)> = Vec::with_capacity(text.len());
+    for (start, c) in text.char_indices() {
+        let end = start + c.len_utf8();
+        for f in fold_char(c).chars() {
+            folded.push((f, start, end));
+        }
+    }
+    let mut pairs: Vec<(Vec<char>, &str)> = dict
+        .iter()
+        .flat_map(|e| e.heard.iter().map(move |h| (crate::search::normalize(h.trim()).chars().collect::<Vec<_>>(), e.word)))
+        .filter(|(h, w)| !h.is_empty() && !w.trim().is_empty())
+        .collect();
+    pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len())); // longest phrase wins
+    if pairs.is_empty() {
+        return text.to_string();
+    }
+    let boundary = |i: Option<&(char, usize, usize)>| i.is_none_or(|(c, _, _)| !c.is_alphanumeric());
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0; // bytes of `text` already handled
+    let mut i = 0;
+    while i < folded.len() {
+        let hit = (i == 0 || boundary(folded.get(i - 1)))
+            .then(|| {
+                pairs.iter().find(|(h, _)| {
+                    folded.len() - i >= h.len()
+                        && folded[i..i + h.len()].iter().map(|x| x.0).eq(h.iter().copied())
+                        && boundary(folded.get(i + h.len()))
+                })
+            })
+            .flatten();
+        match hit {
+            Some((h, word)) => {
+                let (start, end) = (folded[i].1, folded[i + h.len() - 1].2);
+                out.push_str(&text[copied..start]);
+                out.push_str(word.trim());
+                copied = end;
+                i += h.len();
+                while i < folded.len() && folded[i].1 < end {
+                    i += 1;
+                }
+            }
+            None => i += 1,
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fix(text: &str, word: &str, heard: &[&str]) -> String {
+        let h: Vec<String> = heard.iter().map(|s| s.to_string()).collect();
+        apply_corrections(text, &[Correction { word, heard: &h }])
+    }
+
+    #[test]
+    fn corrections_replace_whole_words_ignoring_case_and_accents() {
+        assert_eq!(fix("Το Oxideon βόλτ μου", "Obsidian", &["oxideon"]), "Το Obsidian βόλτ μου");
+        assert_eq!(fix("για αράστ και ταύρι", "Rust", &["αραστ"]), "για Rust και ταύρι");
+        assert_eq!(fix("ΑΡΆΣΤ.", "Rust", &["αράστ"]), "Rust.");
+        assert_eq!(fix("trusted rust", "Rust", &["rust"]), "trusted Rust");
+        assert_eq!(fix("Obsidian vault", "Obsidian vault", &["oxideon βολτ", "obsidian βολτ"]), "Obsidian vault");
+        assert_eq!(fix("Οψίντιαν βόλτ εδώ", "Obsidian vault", &["οψιντιαν βολτ"]), "Obsidian vault εδώ");
+        assert_eq!(fix("nothing here", "X", &[""]), "nothing here");
+        assert_eq!(fix("", "X", &["a"]), "");
+    }
 
     #[test]
     fn detects_single_word_loop() {

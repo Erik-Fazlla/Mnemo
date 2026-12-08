@@ -107,9 +107,66 @@ pub fn max_window_rms(samples: &[f32], window: usize) -> f32 {
     samples.chunks(window.max(1)).map(rms).fold(0.0, f32::max)
 }
 
+/// Quiet microphones (a laptop mic, a headset far from the mouth) record speech at -40 dBFS or
+/// lower, and Whisper then guesses wrong: wrong language, missed words. Bring the loudest
+/// 50 ms of speech up to about -20 dBFS, at most 30x (+30 dB), without clipping the peaks.
+/// Already-loud audio is left as it is (never turned down).
+pub fn auto_gain(samples: &[f32]) -> Vec<f32> {
+    let gain = auto_gain_factor(samples);
+    if gain <= 1.05 {
+        return samples.to_vec();
+    }
+    samples.iter().map(|s| (s * gain).clamp(-1.0, 1.0)).collect()
+}
+
+/// The gain `auto_gain` would apply (1.0 = unchanged).
+pub fn auto_gain_factor(samples: &[f32]) -> f32 {
+    const TARGET_RMS: f32 = 0.1; // -20 dBFS
+    const MAX_GAIN: f32 = 30.0;
+    let loud = max_window_rms(samples, 800);
+    let peak = samples.iter().fold(0f32, |m, s| m.max(s.abs()));
+    if loud <= 1e-6 || peak <= 1e-6 {
+        return 1.0;
+    }
+    (TARGET_RMS / loud).min(0.95 / peak).min(MAX_GAIN).max(1.0)
+}
+
+/// Apply a fixed gain in decibels (the microphone boost setting), clipping at full scale.
+pub fn apply_gain_db(samples: &mut [f32], db: f32) {
+    if db.abs() < 0.01 {
+        return;
+    }
+    let g = 10f32.powf(db / 20.0);
+    for s in samples {
+        *s = (*s * g).clamp(-1.0, 1.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_gain_lifts_quiet_speech_but_not_loud_or_silence() {
+        let quiet: Vec<f32> = sine(300.0, 16_000, 1.0, 1).iter().map(|s| s * 0.03).collect(); // peak 0.015
+        let up = auto_gain(&quiet);
+        let peak = up.iter().fold(0f32, |m, s| m.max(s.abs()));
+        assert!(peak > 0.12 && peak <= 0.95, "peak after gain {peak}");
+        let loud = sine(300.0, 16_000, 1.0, 1); // peak 0.5
+        assert_eq!(auto_gain(&loud), loud);
+        assert_eq!(auto_gain(&[0.0; 1600]), vec![0.0; 1600]);
+        // A click must not be clipped: gain is capped by the peak.
+        let mut spiky = quiet.clone();
+        spiky[100] = 0.5;
+        assert!(auto_gain(&spiky).iter().all(|s| s.abs() <= 0.95 + 1e-6));
+    }
+
+    #[test]
+    fn gain_db_doubles_at_6db_and_clips() {
+        let mut v = vec![0.1, -0.1, 0.9];
+        apply_gain_db(&mut v, 6.0206);
+        assert!((v[0] - 0.2).abs() < 1e-3 && (v[1] + 0.2).abs() < 1e-3 && v[2] == 1.0);
+    }
 
     #[test]
     fn windowed_rms_finds_short_quiet_speech_in_long_silence() {

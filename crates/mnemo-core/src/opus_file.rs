@@ -130,8 +130,12 @@ pub fn read_any(path: &Path) -> io::Result<Vec<f32>> {
 
 /// Convert a finished WAV to Ogg Opus at `out` (written to a temp name, then renamed, so a
 /// crash never leaves a half file under the final name). Returns the new file's size in bytes.
+///
+/// Quiet recordings are levelled first (`resample::auto_gain`): at -45 dBFS the encoder spends
+/// too few bits on the voice and a later re-transcription gets worse; levelled, it doesn't, and
+/// playback is no longer whisper-quiet.
 pub fn compress_wav(wav_path: &Path, out: &Path) -> io::Result<u64> {
-    let samples: Vec<i16> = wav::read_pcm16(wav_path)?
+    let samples: Vec<i16> = crate::resample::auto_gain(&wav::read_pcm16(wav_path)?)
         .into_iter()
         .map(|s| (s * 32768.0).round().clamp(-32768.0, 32767.0) as i16)
         .collect();

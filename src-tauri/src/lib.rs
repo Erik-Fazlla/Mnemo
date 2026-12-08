@@ -109,6 +109,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         downloading: AtomicBool::new(false),
         controller: Mutex::new(None),
         worker: Mutex::new(None),
+        mic_test: Mutex::new(None),
+        mic_test_level: Default::default(),
         export_lock: Mutex::new(()),
     });
 
@@ -184,6 +186,10 @@ pub fn run() {
             commands::restore_backup,
             commands::confirm_restore,
             commands::cancel_restore,
+            commands::list_mics,
+            commands::retranscribe_memo,
+            commands::mic_test_start,
+            commands::mic_test_stop,
             commands::get_memo,
             commands::update_transcript,
             commands::revert_transcript,

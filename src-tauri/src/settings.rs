@@ -1,6 +1,19 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+/// Microphone boost range, in dB.
+pub const MIC_BOOST_DB: (i32, i32) = (-12, 30);
+pub const DICT_MAX: usize = 300;
+
+/// A dictionary word: how it should be written, and what Mnemo wrote instead when it misheard
+/// it (optional). The words also prime the speech model to expect them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DictWord {
+    pub word: String,
+    pub heard: Vec<String>,
+}
+
 pub const LANGUAGES: [&str; 3] = ["auto", "el", "en"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,8 +27,15 @@ pub struct Settings {
     pub capture_context: bool,
     /// Id from `model::MODELS`.
     pub model: String,
-    /// Names and terms that help recognition (fed to Whisper as the initial prompt).
+    /// Before 0.4: one comma-separated text box. Read once and moved into `dictionary`.
+    #[serde(skip_serializing)]
     pub vocabulary: String,
+    /// Names and terms Mnemo should know (Dictionary tab).
+    pub dictionary: Vec<DictWord>,
+    /// Input device name; empty = the Windows default microphone.
+    pub mic_device: String,
+    /// Extra gain for a quiet microphone, in dB.
+    pub mic_boost_db: i32,
     /// Folder for Markdown notes (e.g. an Obsidian vault subfolder). Empty = export off.
     pub export_folder: String,
     /// Keep notes in sync automatically as memos are transcribed, edited or deleted.
@@ -38,6 +58,9 @@ impl Default for Settings {
             capture_context: true,
             model: crate::model::DEFAULT_MODEL.into(),
             vocabulary: String::new(),
+            dictionary: Vec::new(),
+            mic_device: String::new(),
+            mic_boost_db: 0,
             export_folder: String::new(),
             export_auto: true,
             export_audio: false,
@@ -75,8 +98,46 @@ impl Settings {
         if self.hotkey.trim().is_empty() {
             self.hotkey = d.hotkey;
         }
-        self.vocabulary = self.vocabulary.chars().take(500).collect();
+        if !self.vocabulary.trim().is_empty() && self.dictionary.is_empty() {
+            self.dictionary = self
+                .vocabulary
+                .split([',', ';', '\n'])
+                .map(|w| DictWord { word: w.trim().to_string(), heard: Vec::new() })
+                .collect();
+        }
+        self.vocabulary.clear();
+        let clip = |s: &str| s.trim().chars().take(80).collect::<String>();
+        let mut seen = std::collections::HashSet::new();
+        self.dictionary = std::mem::take(&mut self.dictionary)
+            .into_iter()
+            .map(|d| DictWord {
+                word: clip(&d.word),
+                heard: d.heard.iter().map(|h| clip(h)).filter(|h| !h.is_empty()).take(20).collect(),
+            })
+            .filter(|d| !d.word.is_empty() && seen.insert(d.word.to_lowercase()))
+            .take(DICT_MAX)
+            .collect();
+        self.mic_boost_db = self.mic_boost_db.clamp(MIC_BOOST_DB.0, MIC_BOOST_DB.1);
         self
+    }
+
+    /// The dictionary words as Whisper's initial prompt (it only reads the last ~220 tokens, so
+    /// keep it short; the first words win).
+    pub fn prompt(&self) -> String {
+        let mut p = String::new();
+        for d in &self.dictionary {
+            if p.chars().count() + d.word.chars().count() > 400 {
+                break;
+            }
+            if !p.is_empty() {
+                p.push_str(", ");
+            }
+            p.push_str(&d.word);
+        }
+        if !p.is_empty() {
+            p.push('.');
+        }
+        p
     }
 }
 
@@ -107,6 +168,27 @@ mod tests {
         let s = Settings { language: "fr".into(), model: "x".into(), hotkey: " ".into(), ..Default::default() }
             .sanitized();
         assert_eq!(s, Settings::default());
+    }
+
+    #[test]
+    fn old_vocabulary_moves_into_the_dictionary() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(&p, r#"{"vocabulary":"Claude, Obsidian;Tauri\n ,claude"}"#).unwrap();
+        let s = Settings::load(&p);
+        let words: Vec<&str> = s.dictionary.iter().map(|d| d.word.as_str()).collect();
+        assert_eq!(words, ["Claude", "Obsidian", "Tauri"]);
+        assert_eq!(s.prompt(), "Claude, Obsidian, Tauri.");
+        s.save(&p).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(!text.contains("vocabulary"), "{text}");
+        assert_eq!(Settings::load(&p), s);
+    }
+
+    #[test]
+    fn mic_boost_is_clamped() {
+        assert_eq!(Settings { mic_boost_db: 99, ..Default::default() }.sanitized().mic_boost_db, 30);
+        assert_eq!(Settings { mic_boost_db: -99, ..Default::default() }.sanitized().mic_boost_db, -12);
     }
 
     #[test]

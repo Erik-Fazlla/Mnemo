@@ -43,7 +43,8 @@ fn opus_round_trip(audio: &[f32]) -> Vec<f32> {
     let dir = std::env::temp_dir().join(format!("mnemo-acc-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("x.ogg");
-    let pcm: Vec<i16> = audio.iter().map(|s| (s * 32768.0).round().clamp(-32768.0, 32767.0) as i16).collect();
+    // Same as Mnemo's compression: levelled, then encoded.
+    let pcm: Vec<i16> = mnemo_core::resample::auto_gain(audio).iter().map(|s| (s * 32768.0).round().clamp(-32768.0, 32767.0) as i16).collect();
     mnemo_core::opus_file::encode(&pcm, &p).unwrap();
     let out = mnemo_core::opus_file::read(&p).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -59,10 +60,23 @@ fn main() -> anyhow::Result<()> {
         .filter(|p| p.extension().is_some_and(|e| e == "bin") && p.file_name().unwrap().to_string_lossy().starts_with("ggml-"))
         .collect();
     models.sort();
+    // MNEMO_ACC_MODELS=q8_0 runs only models whose file name contains that text.
+    if let Ok(only) = std::env::var("MNEMO_ACC_MODELS") {
+        models.retain(|m| m.to_string_lossy().contains(&only));
+    }
     let out_path = args.get(3).map(PathBuf::from);
 
     let audio: Vec<Vec<f32>> = clips.iter().map(|c| mnemo_core::opus_file::read_any(&c.file)).collect::<Result<_, _>>()?;
-    let opts = Options { language: "auto", vocabulary: "" };
+    // Optional dictionary words to test, e.g. MNEMO_ACC_VOCAB="Obsidian, YouTube, Rust, Tauri"
+    let vocab = std::env::var("MNEMO_ACC_VOCAB").unwrap_or_default();
+    let mut forms: Vec<(&str, bool, bool, &str)> = vec![
+        ("WAV as recorded", false, false, ""),
+        ("WAV levelled", false, true, ""),
+        ("Opus levelled", true, true, ""),
+    ];
+    if !vocab.is_empty() {
+        forms.push(("Opus levelled + words", true, true, vocab.as_str()));
+    }
 
     let mut md = String::from("# Accuracy check\n\n");
     let mut summary = String::from("| Model | Audio | Word error rate | Words wrong | Time |\n|---|---|---|---|---|\n");
@@ -70,7 +84,8 @@ fn main() -> anyhow::Result<()> {
     for model in &models {
         let id = model.file_stem().unwrap().to_string_lossy().trim_start_matches("ggml-").to_string();
         let mut w = Whisper::load(model, &id)?;
-        for (form, round_trip) in [("WAV", false), ("Opus", true)] {
+        for &(form, round_trip, auto_level, vocabulary) in &forms {
+            let opts = Options { language: "auto", vocabulary, auto_level };
             let (mut errs, mut total) = (0usize, 0usize);
             let t = Instant::now();
             details.push_str(&format!("\n## {id} · {form}\n\n| # | Lang | Errors | Transcript |\n|---|---|---|---|\n"));

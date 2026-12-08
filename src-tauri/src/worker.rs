@@ -37,9 +37,9 @@ fn run(app: AppHandle, wake: Receiver<()>) {
     let mut last_used = Instant::now();
     let mut load_failed_notice = false;
     loop {
-        let (model_id, language, vocabulary) = {
+        let (model_id, language, vocabulary, dictionary) = {
             let s = lock(&st.settings);
-            (s.model.clone(), s.language.clone(), s.vocabulary.clone())
+            (s.model.clone(), s.language.clone(), s.prompt(), s.dictionary.clone())
         };
         let info = model::find(&model_id).unwrap_or(&model::MODELS[0]);
         let ready = model::is_installed(&st.paths.models, info);
@@ -108,14 +108,21 @@ fn run(app: AppHandle, wake: Receiver<()>) {
         let t = Instant::now();
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             let audio = mnemo_core::opus_file::read_any(&path)?;
-            let r = eng.transcribe(&audio, &Options { language: &language, vocabulary: &vocabulary });
+            let r = eng.transcribe(&audio, &Options { language: &language, vocabulary: &vocabulary, auto_level: true });
             log::info!(
                 "transcribed {} ({:.1}s audio) in {:.1}s",
                 job.id,
                 audio.len() as f32 / 16_000.0,
                 t.elapsed().as_secs_f32()
             );
-            r.map(|tr| (tr, eng.name()))
+            let corrections: Vec<mnemo_core::text::Correction> = dictionary
+                .iter()
+                .map(|d| mnemo_core::text::Correction { word: &d.word, heard: &d.heard })
+                .collect();
+            r.map(|mut tr| {
+                tr.text = mnemo_core::text::apply_corrections(&tr.text, &corrections);
+                (tr, eng.name())
+            })
         }));
         last_used = Instant::now();
 

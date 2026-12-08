@@ -100,7 +100,13 @@ fn start(app: &AppHandle, mode: &'static str) -> anyhow::Result<()> {
         crate::sound::play_start();
     }
     st.recorder_failed.store(false, Ordering::SeqCst);
-    let recorder = match Recorder::start(abs.clone(), st.level.clone(), st.recorder_failed.clone()) {
+    // The Settings microphone test must not hold the device while a memo records.
+    lock(&st.mic_test).take();
+    let mic = {
+        let s = lock(&st.settings);
+        crate::recorder::Mic { device: s.mic_device.clone(), boost_db: s.mic_boost_db }
+    };
+    let recorder = match Recorder::start(Some(abs.clone()), mic, st.level.clone(), st.recorder_failed.clone()) {
         Ok(r) => r,
         Err(e) => {
             let _ = lock(&st.store).discard(&id);

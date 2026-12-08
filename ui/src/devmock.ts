@@ -1,7 +1,10 @@
 // Browser-only mock of the Rust backend so the UI can be developed and checked in a normal
 // browser (`npm run dev`). Never loaded inside the Tauri app.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { emit } from "@tauri-apps/api/event";
 import type { Memo } from "./api";
+
+let micTimer = 0;
 
 const h = 3_600_000;
 const now = Date.now();
@@ -120,7 +123,7 @@ export function installDevMock() {
       case "list_trash":
         return [{ ...memos[2], id: "t1", status: "cancelled", transcript: null }];
       case "get_settings":
-        return { hotkey: "Ctrl+Shift+Space", language: "auto", captureContext: true, model: "large-v3-turbo-q8_0", vocabulary: "", exportFolder: "D:\\Obsidian Vault\\Mnemo", exportAuto: true, exportAudio: false, chime: true, checkUpdates: true, compressAudio: true };
+        return { hotkey: "Ctrl+Shift+Space", language: "auto", captureContext: true, model: "large-v3-turbo-q8_0", dictionary: [{ word: "Obsidian", heard: ["Oxideon"] }, { word: "Tauri", heard: [] }], micDevice: "", micBoostDb: 0, exportFolder: "D:\\Obsidian Vault\\Mnemo", exportAuto: true, exportAudio: false, chime: true, checkUpdates: true, compressAudio: true };
       case "create_note": {
         const id = `n${Date.now()}`;
         memos.unshift({ id, startedAt: Date.now(), durationMs: null, status: "done", transcript: "", language: null, engine: "typed", error: null, edited: false, audioPath: "", reminder: null, context: null });
@@ -137,6 +140,19 @@ export function installDevMock() {
         if (m) m.reminder = a.dueAt ? { dueAt: Number(a.dueAt), source: "manual", fired: false } : null;
         return null;
       }
+      case "list_mics":
+        return ["Microphone (Realtek High Definition Audio)", "Headset Microphone (USB Audio)"];
+      case "mic_test_start": {
+        clearInterval(micTimer);
+        const gain = Math.pow(10, Number(a.boostDb) / 20);
+        micTimer = window.setInterval(() => emit("mic-level", (0.003 + Math.random() * 0.004) * gain), 66);
+        return null;
+      }
+      case "mic_test_stop":
+        clearInterval(micTimer);
+        return null;
+      case "retranscribe_memo":
+        return null;
       case "plugin:event|listen":
         return 0;
       default:

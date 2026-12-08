@@ -67,12 +67,19 @@ export interface AppStatus {
   dataDir: string;
 }
 
+export interface DictWord {
+  word: string;
+  heard: string[];
+}
+
 export interface Settings {
   hotkey: string;
   language: "auto" | "el" | "en";
   captureContext: boolean;
   model: string;
-  vocabulary: string;
+  dictionary: DictWord[];
+  micDevice: string;
+  micBoostDb: number;
   exportFolder: string;
   exportAuto: boolean;
   exportAudio: boolean;
@@ -127,6 +134,10 @@ export const api = {
   createNote: () => invoke<string>("create_note"),
   discardEmptyNote: (id: string) => invoke<void>("discard_empty_note", { id }),
   retry: (id: string) => invoke<void>("retry_memo", { id }),
+  retranscribe: (id: string) => invoke<void>("retranscribe_memo", { id }),
+  listMics: () => invoke<string[]>("list_mics"),
+  micTestStart: (device: string, boostDb: number) => invoke<void>("mic_test_start", { device, boostDb }),
+  micTestStop: () => invoke<void>("mic_test_stop"),
   toggleRecording: () => invoke<void>("toggle_recording"),
   status: () => invoke<AppStatus>("get_status"),
   settings: () => invoke<Settings>("get_settings"),

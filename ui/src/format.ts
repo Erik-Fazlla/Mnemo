@@ -197,3 +197,17 @@ export function fromLocalInput(v: string): number | null {
   const t = new Date(v).getTime();
   return Number.isNaN(t) ? null : t;
 }
+
+/** Microphone RMS level (0..1) in dBFS, floored at -90. */
+export function levelDb(rms: number): number {
+  return rms > 0 ? Math.max(-90, 20 * Math.log10(rms)) : -90;
+}
+
+/** Plain-words verdict on the loudest level seen during the microphone test. */
+export function levelVerdict(loudestRms: number): { tone: "bad" | "ok" | "good"; text: string } {
+  const db = levelDb(loudestRms);
+  if (db < -40) return { tone: "bad", text: "Very quiet. Raise the boost, or move closer to the microphone." };
+  if (db < -28) return { tone: "ok", text: "A bit quiet, but Mnemo evens it out. More boost can still help." };
+  if (db > -6) return { tone: "ok", text: "Very loud; it may distort. Lower the boost a little." };
+  return { tone: "good", text: "Good level." };
+}

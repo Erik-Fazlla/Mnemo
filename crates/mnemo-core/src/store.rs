@@ -400,6 +400,18 @@ impl Store {
         Ok(())
     }
 
+    /// Queue a finished voice memo to be transcribed again (after a dictionary or model change).
+    /// Returns false for typed notes and memos that are not finished.
+    pub fn retranscribe(&self, id: &str) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE memos SET status='recorded', attempts=0, error=NULL
+             WHERE id=?1 AND status IN ('done','failed') AND audio_path <> '' AND COALESCE(engine,'') <> 'typed'
+               AND deleted_at IS NULL",
+            params![id],
+        )?;
+        Ok(n == 1)
+    }
+
     pub fn edit_transcript(&self, id: &str, text: &str, now: i64) -> Result<()> {
         self.conn.execute(
             "UPDATE memos SET transcript=?2, transcript_search=?3, edited_at=?4 WHERE id=?1",
@@ -1039,5 +1051,19 @@ mod tests {
         assert!(!s.set_audio_path("a", "audio/a.wav", "audio/a.ogg").unwrap(), "stale swap does nothing");
         assert!(s.uncompressed().unwrap().is_empty());
         assert_eq!(s.get("a").unwrap().unwrap().audio_path, "audio/a.ogg");
+    }
+
+    #[test]
+    fn retranscribe_requeues_finished_voice_memos_only() {
+        let s = Store::open_in_memory().unwrap();
+        transcribed(&s, "a", 1, "old text");
+        assert!(s.retranscribe("a").unwrap());
+        let job = s.claim_next_job().unwrap().unwrap();
+        assert_eq!(job.id, "a");
+        s.complete_job("a", "new text", Some("el"), "test").unwrap();
+        assert_eq!(s.get("a").unwrap().unwrap().transcript.as_deref(), Some("new text"));
+        s.create_memo("b", 2, "audio/b.wav", None).unwrap(); // still recording
+        assert!(!s.retranscribe("b").unwrap());
+        assert!(!s.retranscribe("nope").unwrap());
     }
 }

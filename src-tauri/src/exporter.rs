@@ -261,6 +261,8 @@ mod tests {
             downloading: AtomicBool::new(false),
             controller: Mutex::new(None),
             worker: Mutex::new(None),
+            mic_test: Mutex::new(None),
+            mic_test_level: Default::default(),
             export_lock: Mutex::new(()),
         }
     }

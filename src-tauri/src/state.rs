@@ -69,6 +69,9 @@ pub struct AppState {
     pub downloading: AtomicBool,
     pub controller: Mutex<Option<Sender<Input>>>,
     pub worker: Mutex<Option<Sender<()>>>,
+    /// Microphone test running in Settings (level only, nothing saved).
+    pub mic_test: Mutex<Option<Recorder>>,
+    pub mic_test_level: Arc<AtomicU32>,
     /// Serializes Markdown export so two syncs never write the same note at once.
     pub export_lock: Mutex<()>,
 }

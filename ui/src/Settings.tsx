@@ -5,6 +5,15 @@ import { getVersion } from "@tauri-apps/api/app";
 import { api, type AppStatus, type RestorePreview, type Settings, type UpdateInfo } from "./api";
 import { bytes, fullDate } from "./format";
 import { acceleratorFrom, hotkeyLabel, mouseHotkeyFrom, type Capture } from "./hotkey";
+import { DictionaryPanel, MicPanel } from "./SettingsPanels";
+
+const TABS = [
+  ["general", "General"],
+  ["mic", "Microphone"],
+  ["dictionary", "Dictionary"],
+  ["data", "Data and updates"],
+] as const;
+type Tab = (typeof TABS)[number][0];
 
 export function SettingsDialog({
   onClose,
@@ -29,6 +38,7 @@ export function SettingsDialog({
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupMsg, setBackupMsg] = useState<string | null>(null);
   const [restore, setRestore] = useState<RestorePreview | null>(null);
+  const [tab, setTab] = useState<Tab>("general");
 
   useEffect(() => {
     api.settings().then(setS);
@@ -159,6 +169,24 @@ export function SettingsDialog({
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
         <h2 id="settings-title">Settings</h2>
+        <div className="tabs" role="tablist" aria-label="Settings sections">
+          {TABS.map(([id, label]) => (
+            <button
+              key={id}
+              role="tab"
+              aria-selected={tab === id}
+              className={`tab ${tab === id ? "active" : ""}`}
+              onClick={() => setTab(id)}
+            >
+              {label}
+              {id === "dictionary" && s.dictionary.length > 0 && <span className="count">{s.dictionary.length}</span>}
+            </button>
+          ))}
+        </div>
+
+        <div className="tab-body" role="tabpanel">
+        {tab === "general" && (
+        <>
 
         <label className="field">
           <span>Record hotkey</span>
@@ -202,18 +230,6 @@ export function SettingsDialog({
         </label>
 
         <label className="field">
-          <span>Names and terms</span>
-          <textarea
-            rows={2}
-            value={s.vocabulary}
-            maxLength={500}
-            onChange={(e) => set("vocabulary", e.target.value)}
-            placeholder="e.g. Νίκος, Mnemo, Obsidian, deadline"
-          />
-          <small>Words you use often that should be spelled this way.</small>
-        </label>
-
-        <label className="field">
           <span>Speech model</span>
           <select value={s.model} onChange={(e) => set("model", e.target.value)}>
             {status?.model.options.map((m) => (
@@ -222,8 +238,36 @@ export function SettingsDialog({
               </option>
             ))}
           </select>
-          <small>{status?.model.gpu ? "Runs on your NVIDIA GPU." : "Runs on the CPU."} Changing it downloads the new model.</small>
+          <small>
+            All three are the same Whisper model stored at different precision. In tests on real Greek and English
+            memos, full precision was no more accurate than the recommended one, which is half the size and loads
+            faster. Compact saves disk space and was about as good. {status?.model.gpu ? "Runs on your NVIDIA GPU." : "Runs on the CPU."}{" "}
+            Changing it downloads the new model.
+          </small>
         </label>
+
+        <label className="check">
+          <input type="checkbox" checked={s.chime} onChange={(e) => set("chime", e.target.checked)} />
+          <span>Play a short sound when recording starts and stops</span>
+        </label>
+
+        <label className="check">
+          <input type="checkbox" checked={s.captureContext} onChange={(e) => set("captureContext", e.target.checked)} />
+          <span>Remember which app and window I was in when recording</span>
+        </label>
+
+        <label className="check">
+          <input type="checkbox" checked={autostart} onChange={(e) => setAutostart(e.target.checked)} />
+          <span>Start Mnemo with Windows (quietly, in the tray)</span>
+        </label>
+        </>
+        )}
+
+        {tab === "mic" && <MicPanel s={s} set={set} />}
+        {tab === "dictionary" && <DictionaryPanel s={s} set={set} />}
+
+        {tab === "data" && (
+        <>
 
         <fieldset className="group">
           <legend>Export to Obsidian / Markdown</legend>
@@ -332,21 +376,6 @@ export function SettingsDialog({
           {backupMsg && <small className="backup-msg">{backupMsg}</small>}
         </fieldset>
 
-        <label className="check">
-          <input type="checkbox" checked={s.chime} onChange={(e) => set("chime", e.target.checked)} />
-          <span>Play a short sound when recording starts and stops</span>
-        </label>
-
-        <label className="check">
-          <input type="checkbox" checked={s.captureContext} onChange={(e) => set("captureContext", e.target.checked)} />
-          <span>Remember which app and window I was in when recording</span>
-        </label>
-
-        <label className="check">
-          <input type="checkbox" checked={autostart} onChange={(e) => setAutostart(e.target.checked)} />
-          <span>Start Mnemo with Windows (quietly, in the tray)</span>
-        </label>
-
         <fieldset className="group">
           <legend>Updates{version && <span className="muted"> · you have Mnemo {version}</span>}</legend>
           <label className="check">
@@ -366,6 +395,9 @@ export function SettingsDialog({
             {updateMsg && <small>{updateMsg}</small>}
           </div>
         </fieldset>
+        </>
+        )}
+        </div>
 
         {error && <p className="form-error">{error}</p>}
 

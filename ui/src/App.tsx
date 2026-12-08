@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { ask } from "@tauri-apps/plugin-dialog";
 import { api, audioSrc, type AppCount, type AppStatus, type Memo, type MemoDetail, type ModelProgress, type RecorderEvent, type UpdateInfo } from "./api";
 import { appName, bytes, contextMatches, dayLabel as dayLabelShort, duration, fromLocalInput, fullDate, groupByDay, highlight, languageName, preview, reminderLabel, timeLabel, toLocalInput } from "./format";
 import { SettingsDialog } from "./Settings";
@@ -649,21 +650,54 @@ function Detail({
             </p>
           )}
         </div>
-        <button
-          className="ghost danger"
-          onClick={async () => {
-            await save(textRef.current);
-            onDelete(memo);
-          }}
-        >
-          Delete
-        </button>
+        <div className="head-actions">
+          {editable && !typed && memo.audioPath && (
+            <button
+              className="ghost"
+              title="Transcribe the recording again with your current dictionary, microphone and model settings"
+              onClick={async () => {
+                if (
+                  memo.edited &&
+                  !(await ask("This replaces the text, including your edits. Transcribe again?", {
+                    title: "Transcribe again",
+                    kind: "warning",
+                  }))
+                )
+                  return;
+                await save(textRef.current);
+                try {
+                  await api.retranscribe(memo.id);
+                  load();
+                } catch (e) {
+                  toast(String(e));
+                }
+              }}
+            >
+              Transcribe again
+            </button>
+          )}
+          <button
+            className="ghost danger"
+            onClick={async () => {
+              await save(textRef.current);
+              onDelete(memo);
+            }}
+          >
+            Delete
+          </button>
+        </div>
       </header>
 
       {(memo.status === "done" || memo.reminder) && <ReminderBar memo={memo} toast={toast} onChanged={load} />}
 
       {memo.audioPath && <div className="player">
-        <audio ref={audioRef} controls preload="metadata" src={audioSrc(memo.audioPath)} />
+        <audio
+          ref={audioRef}
+          controls
+          controlsList="noplaybackrate nodownload"
+          preload="metadata"
+          src={audioSrc(memo.audioPath)}
+        />
         <div className="rates" role="group" aria-label="Playback speed">
           {RATES.map((r) => (
             <button key={r} className={r === rate ? "on" : ""} onClick={() => setRate(r)}>

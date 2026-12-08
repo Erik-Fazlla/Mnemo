@@ -6,7 +6,8 @@ use crate::state::{lock, now_ms, AppState, Input};
 use mnemo_core::store::{Context, Memo, Reminder};
 use std::collections::HashMap;
 use serde::Serialize;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 type CmdResult<T> = Result<T, String>;
@@ -216,6 +217,17 @@ pub fn retry_memo(app: AppHandle, st: State<AppState>, id: String) -> CmdResult<
     Ok(())
 }
 
+/// Transcribe a finished voice memo again with the current settings (replaces the transcript).
+#[tauri::command]
+pub fn retranscribe_memo(app: AppHandle, st: State<AppState>, id: String) -> CmdResult<()> {
+    if !lock(&st.store).retranscribe(&id).map_err(err)? {
+        return Err("Only finished voice memos can be transcribed again.".into());
+    }
+    st.wake_worker();
+    let _ = app.emit("memos-changed", ());
+    Ok(())
+}
+
 /// Write every finished memo to the export folder now.
 #[tauri::command]
 pub async fn export_all(app: AppHandle) -> CmdResult<crate::exporter::Summary> {
@@ -330,6 +342,47 @@ pub fn save_settings(app: AppHandle, st: State<AppState>, settings: Settings) ->
     st.wake_worker();
     let _ = app.emit("settings-changed", new.clone());
     Ok(new)
+}
+
+/// Microphones Windows knows about, the default one first.
+#[tauri::command]
+pub fn list_mics() -> Vec<String> {
+    crate::recorder::input_devices()
+}
+
+/// Start the microphone test: nothing is saved; the level arrives as `mic-level` events
+/// (RMS, 0..1, after the boost) about 15 times a second until `mic_test_stop`.
+#[tauri::command]
+pub fn mic_test_start(app: AppHandle, st: State<AppState>, device: String, boost_db: i32) -> CmdResult<()> {
+    if st.recording.load(Ordering::SeqCst) {
+        return Err("Recording a memo right now".into());
+    }
+    lock(&st.mic_test).take(); // restart with the new device / boost
+    let mic = crate::recorder::Mic {
+        device,
+        boost_db: boost_db.clamp(crate::settings::MIC_BOOST_DB.0, crate::settings::MIC_BOOST_DB.1),
+    };
+    let failed = Arc::new(AtomicBool::new(false));
+    let rec = crate::recorder::Recorder::start(None, mic, st.mic_test_level.clone(), failed).map_err(|e| format!("{e:#}"))?;
+    *lock(&st.mic_test) = Some(rec);
+    let app2 = app.clone();
+    std::thread::spawn(move || {
+        let st = app2.state::<AppState>();
+        while lock(&st.mic_test).is_some() {
+            let v = f32::from_bits(st.mic_test_level.load(Ordering::Relaxed));
+            let _ = app2.emit("mic-level", v);
+            std::thread::sleep(std::time::Duration::from_millis(66));
+        }
+        let _ = app2.emit("mic-level", 0f32);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn mic_test_stop(st: State<AppState>) {
+    if let Some(r) = lock(&st.mic_test).take() {
+        let _ = r.stop();
+    }
 }
 
 /// Start downloading the selected model in the background. Progress arrives as `model-progress` events.

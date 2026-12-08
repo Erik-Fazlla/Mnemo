@@ -9,3 +9,6 @@ set CMAKE_GENERATOR=Ninja
 set CC=clang-cl
 set CXX=clang-cl
 set CARGO_TARGET_DIR=%~dp0..\target-cpu
+rem libopus's SSE4.1 files need these flags; its CMake only adds them for gcc/clang, not
+rem clang-cl. Every CPU that runs Windows 10/11 has SSSE3 and SSE4.1.
+set "CFLAGS=-mssse3 -msse4.1"

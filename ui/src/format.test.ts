@@ -104,3 +104,19 @@ describe("contextMatches", () => {
     expect(contextMatches(null, "youtube")).toBe(false);
   });
 });
+
+import { levelDb, levelVerdict } from "./format";
+
+describe("microphone level", () => {
+  it("converts RMS to dBFS", () => {
+    expect(levelDb(1)).toBe(0);
+    expect(Math.round(levelDb(0.1))).toBe(-20);
+    expect(levelDb(0)).toBe(-90);
+  });
+  it("calls Erik's mic (about -46 dBFS) very quiet and normal speech good", () => {
+    expect(levelVerdict(0.005).tone).toBe("bad");
+    expect(levelVerdict(0.03).tone).toBe("ok");
+    expect(levelVerdict(0.1).tone).toBe("good");
+    expect(levelVerdict(0.8).tone).toBe("ok");
+  });
+});

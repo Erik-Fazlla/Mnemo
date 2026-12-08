@@ -1,7 +1,7 @@
 //! whisper.cpp engine behind a small trait, so another engine can be added later.
 
 use anyhow::{anyhow, Result};
-use mnemo_core::resample::max_window_rms;
+use mnemo_core::resample::{auto_gain, max_window_rms};
 use mnemo_core::text::{collapse_repeats, has_repetition_loop};
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState};
 
@@ -16,6 +16,8 @@ pub struct Options<'a> {
     pub language: &'a str,
     /// Names/terms that should be recognised.
     pub vocabulary: &'a str,
+    /// Raise quiet recordings to a normal level before transcribing (see `auto_gain`).
+    pub auto_level: bool,
 }
 
 pub trait Transcriber: Send {
@@ -45,6 +47,20 @@ fn el_or_en(probs: &[f32]) -> Option<&'static str> {
     match (p("el"), p("en")) {
         (Some(el), Some(en)) => Some(if en > el { "en" } else { "el" }),
         _ => None,
+    }
+}
+
+/// Whisper's initial prompt from the dictionary words. A bare list of Latin-script words pulls
+/// Greek speech into Latin letters ("Nao, que su ti maria"), so for Greek the list sits inside a
+/// short Greek sentence that keeps the model writing Greek.
+fn prompt_for(language: &str, words: &str) -> String {
+    let words = words.trim();
+    if words.is_empty() {
+        return String::new();
+    }
+    match language {
+        "el" => format!("Σημείωση στα ελληνικά. Λέξεις: {words}"),
+        _ => words.to_string(),
     }
 }
 
@@ -118,8 +134,9 @@ impl Whisper {
         if audio_ctx > 0 {
             p.set_audio_ctx(audio_ctx);
         }
-        if !vocabulary.trim().is_empty() {
-            p.set_initial_prompt(vocabulary.trim());
+        let prompt = prompt_for(language, vocabulary);
+        if !prompt.is_empty() {
+            p.set_initial_prompt(&prompt);
         }
         state.full(p, audio).map_err(|e| anyhow!("transcribe: {e:?}"))?;
         let n = state.full_n_segments().map_err(|e| anyhow!("{e:?}"))?;
@@ -137,6 +154,15 @@ impl Whisper {
             .and_then(whisper_rs::get_lang_str)
             .map(str::to_string);
         Ok((Transcript { text: parts.join(" "), language }, state))
+    }
+
+    /// Greek or English, from whisper's language detection on the first 30 s. Mnemo only
+    /// transcribes these two, so a quiet or mumbled clip can't come out as Spanish or Korean.
+    fn detect_el_en(&self, audio: &[f32]) -> Option<&'static str> {
+        let mut state = self.ctx.create_state().ok()?;
+        state.pcm_to_mel(audio, Self::threads() as usize).ok()?;
+        let (_, probs) = state.lang_detect(0, Self::threads() as usize).ok()?;
+        el_or_en(&probs)
     }
 
     /// CPU: short encoder context, and no separate full-size language-detection pass.
@@ -173,6 +199,13 @@ impl Transcriber for Whisper {
         if max_window_rms(audio, 1600) < SILENCE_RMS {
             return Ok(Transcript { text: String::new(), language: None });
         }
+        let leveled;
+        let audio = if opts.auto_level {
+            leveled = auto_gain(audio);
+            &leveled[..]
+        } else {
+            audio
+        };
         // whisper.cpp needs at least 1 s of audio; pad short clips with silence.
         let padded;
         let audio = if audio.len() < 17_600 {
@@ -182,22 +215,39 @@ impl Transcriber for Whisper {
             audio
         };
         let cpu_ctx = if self.gpu { 0 } else { cpu_audio_ctx(audio.len()) };
-        let first = if self.gpu {
+        // Full-context paths: settle el/en first instead of letting whisper pick any language.
+        let full_lang = || -> &str {
+            if opts.language != "auto" {
+                return opts.language;
+            }
+            self.detect_el_en(audio).unwrap_or(self.last_lang)
+        };
+        let mut first = if self.gpu {
             // Beam search and full context are cheap on the GPU.
+            let lang = full_lang();
             let s = SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 };
-            self.run(audio, opts.language, opts.vocabulary, 0, s, 0.0)?.0
+            let mut t = self.run(audio, lang, opts.vocabulary, 0, s, 0.0)?.0;
+            t.language = Some(lang.to_string());
+            t
         } else if cpu_ctx > 0 {
             self.run_cpu_fast(audio, opts, cpu_ctx, SamplingStrategy::Greedy { best_of: 1 })?
         } else {
-            self.run(audio, opts.language, opts.vocabulary, 0, SamplingStrategy::Greedy { best_of: 1 }, 0.0)?.0
+            let lang = full_lang();
+            let mut t = self.run(audio, lang, opts.vocabulary, 0, SamplingStrategy::Greedy { best_of: 1 }, 0.0)?.0;
+            t.language = Some(lang.to_string());
+            t
         };
+        if let Some(l) = first.language.as_deref() {
+            self.last_lang = if l == "en" { "en" } else { "el" };
+        }
+        first.text = first.text.trim().to_string();
         if !has_repetition_loop(&first.text) {
             return Ok(first);
         }
         log::warn!("repetition loop detected, retrying with sampling at full context");
-        let lang = first.language.clone();
-        let lang_param = if opts.language == "auto" { lang.as_deref().unwrap_or("auto") } else { opts.language };
-        let (second, _) = self.run(audio, lang_param, opts.vocabulary, 0, SamplingStrategy::Greedy { best_of: 5 }, 0.4)?;
+        let lang = first.language.clone().unwrap_or_else(|| self.last_lang.to_string());
+        let (mut second, _) = self.run(audio, &lang, opts.vocabulary, 0, SamplingStrategy::Greedy { best_of: 5 }, 0.4)?;
+        second.language = Some(lang);
         let pick = if has_repetition_loop(&second.text) { first } else { second };
         Ok(Transcript { text: collapse_repeats(&pick.text), language: pick.language })
     }
@@ -205,7 +255,14 @@ impl Transcriber for Whisper {
 
 #[cfg(test)]
 mod tests {
-    use super::cpu_audio_ctx;
+    use super::{cpu_audio_ctx, prompt_for};
+
+    #[test]
+    fn greek_prompt_wraps_the_words_in_greek() {
+        assert_eq!(prompt_for("el", ""), "");
+        assert_eq!(prompt_for("en", " Rust, Tauri. "), "Rust, Tauri.");
+        assert!(prompt_for("el", "Rust, Tauri.").starts_with("Σημείωση στα ελληνικά."));
+    }
 
     #[test]
     fn audio_ctx_scales_with_length_and_falls_back_for_long_audio() {

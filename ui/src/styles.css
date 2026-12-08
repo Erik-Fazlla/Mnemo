@@ -781,3 +781,159 @@ kbd {
   margin-top: 6px;
   overflow-wrap: anywhere;
 }
+
+/* ---------- settings tabs ---------- */
+.modal:has(.tabs) {
+  width: min(600px, calc(100vw - 32px));
+}
+.tabs {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid var(--line);
+  margin-top: -6px;
+}
+.tab {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-weight: 550;
+  padding: 8px 12px;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tab:hover {
+  color: var(--text);
+}
+.tab.active {
+  color: var(--accent-strong);
+  border-bottom-color: var(--accent);
+}
+.tab .count {
+  font-size: 11px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  border-radius: 9px;
+  padding: 0 6px;
+  line-height: 18px;
+}
+.tab-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 300px;
+}
+.panel-intro {
+  margin: 0;
+  font-size: 13.5px;
+}
+
+/* microphone test */
+.field input[type="range"] {
+  padding: 0;
+  accent-color: var(--accent);
+}
+.mic-test {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.meter {
+  position: relative;
+  flex: 1;
+  height: 10px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.meter-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--accent);
+  border-radius: 5px;
+  transition: width 60ms linear;
+}
+/* -32..-10 dBFS on a -60..0 scale: where speech should peak */
+.meter-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 46.7%;
+  width: 36.6%;
+  border-left: 1px dashed var(--muted);
+  border-right: 1px dashed var(--muted);
+  opacity: 0.6;
+}
+.mic-verdict {
+  margin-top: -8px;
+}
+.mic-verdict.bad {
+  color: var(--rec);
+}
+.mic-verdict.ok {
+  color: var(--wait);
+}
+.mic-verdict.good {
+  color: #2e9d5b;
+}
+
+/* dictionary */
+.dict-add {
+  display: grid;
+  grid-template-columns: 1fr 1.6fr auto;
+  gap: 8px;
+}
+.dict-add input,
+.dict-list input {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 7px 10px;
+  min-width: 0;
+}
+.dict-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+.dict-list li {
+  display: grid;
+  grid-template-columns: minmax(90px, 1fr) 1.6fr auto;
+  gap: 10px;
+  align-items: center;
+  padding: 6px 10px;
+  border-top: 1px solid var(--line);
+}
+.dict-list li:first-child {
+  border-top: 0;
+}
+.dict-list li input {
+  border-color: transparent;
+  background: transparent;
+  font-size: 13px;
+  color: var(--muted);
+}
+.dict-list li input:focus,
+.dict-list li input:hover {
+  border-color: var(--line);
+  background: var(--bg);
+  color: var(--text);
+}
+
+.head-actions {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}

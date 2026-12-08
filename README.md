@@ -22,6 +22,12 @@ No account, no cloud, no subscription.
   minute instead of 1.9 MB for WAV). Can be turned off in Settings.
 - **Backup and restore** in Settings: one .zip with all memos, recordings and settings. Restoring
   keeps the replaced data in a `before-restore` folder.
+- **Dictionary** (Settings): names and made-up words Mnemo should know, like *Obsidian* or *Tauri*,
+  and what it wrote instead when it misheard them ("Oxideon"), fixed in every new memo. Any memo can
+  be transcribed again after a change.
+- **Quiet microphones:** recordings are levelled before transcribing, and Settings has a microphone
+  picker, a boost slider and a live level test. Automatic language only chooses between Greek and
+  English, so a mumbled memo never comes out as Spanish.
 - Typed notes too (`Ctrl+N`), for when you can't talk.
 - **Export to Obsidian / Markdown:** one note per memo (date, length, the app you were in, transcript,
   audio link or embedded copy), kept in sync automatically. Notes you edit in Obsidian are never
