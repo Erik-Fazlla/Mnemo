@@ -119,6 +119,7 @@ mod tests {
             attempts: 1,
             edited_at: None,
             deleted_at: None,
+            peaks: None,
         }
     }
 

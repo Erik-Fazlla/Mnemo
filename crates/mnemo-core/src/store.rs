@@ -9,7 +9,7 @@ use crate::search;
 
 pub type Result<T> = rusqlite::Result<T>;
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 pub const MAX_AUTO_ATTEMPTS: i64 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +66,8 @@ pub struct Memo {
     pub attempts: i64,
     pub edited_at: Option<i64>,
     pub deleted_at: Option<i64>,
+    /// Waveform points (0–255). None = not computed yet; empty = could not be computed.
+    pub peaks: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,7 +110,7 @@ pub struct Recovery {
 }
 
 const MEMO_COLS: &str = "id, started_at, duration_ms, audio_path, status, transcript, transcript_raw, \
-    language, engine, error, attempts, edited_at, deleted_at";
+    language, engine, error, attempts, edited_at, deleted_at, peaks";
 
 fn memo_from_row(r: &Row) -> Result<Memo> {
     Ok(Memo {
@@ -125,6 +127,7 @@ fn memo_from_row(r: &Row) -> Result<Memo> {
         attempts: r.get(10)?,
         edited_at: r.get(11)?,
         deleted_at: r.get(12)?,
+        peaks: r.get(13)?,
     })
 }
 
@@ -171,7 +174,8 @@ impl Store {
                     error TEXT,
                     attempts INTEGER NOT NULL DEFAULT 0,
                     edited_at INTEGER,
-                    deleted_at INTEGER
+                    deleted_at INTEGER,
+                    peaks BLOB
                 );
                 CREATE INDEX memos_started ON memos(started_at DESC);
                 CREATE INDEX memos_status ON memos(status, started_at);
@@ -261,6 +265,15 @@ impl Store {
                     "UPDATE memo_context SET context_search=?2 WHERE memo_id=?1",
                     params![id, context_search(&ctx)],
                 )?;
+            }
+        }
+        if version < 5 {
+            // v5: waveform points per memo, filled after transcription and backfilled by the worker.
+            let has_col: bool = conn
+                .prepare("SELECT 1 FROM pragma_table_info('memos') WHERE name='peaks'")?
+                .exists([])?;
+            if !has_col {
+                conn.execute_batch("ALTER TABLE memos ADD COLUMN peaks BLOB;")?;
             }
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -377,6 +390,24 @@ impl Store {
             params![id, text, search::normalize(text), language, engine],
         )?;
         Ok(())
+    }
+
+    pub fn set_peaks(&self, id: &str, peaks: &[u8]) -> Result<()> {
+        self.conn.execute("UPDATE memos SET peaks=?2 WHERE id=?1", params![id, peaks])?;
+        Ok(())
+    }
+
+    /// Newest finished voice memo without waveform points: (id, audio_path).
+    pub fn next_missing_peaks(&self) -> Result<Option<(String, String)>> {
+        self.conn
+            .query_row(
+                "SELECT id, audio_path FROM memos
+                 WHERE peaks IS NULL AND audio_path<>'' AND status='done' AND deleted_at IS NULL
+                 ORDER BY started_at DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
     }
 
     /// Failed attempt. Re-queued automatically until `MAX_AUTO_ATTEMPTS`, then left `failed`
@@ -543,6 +574,7 @@ impl Store {
                     attempts: r.get(14)?,
                     edited_at: r.get(15)?,
                     deleted_at: r.get(16)?,
+                    peaks: r.get(17)?,
                 };
                 Ok((rem, memo))
             })?
@@ -1065,5 +1097,40 @@ mod tests {
         s.create_memo("b", 2, "audio/b.wav", None).unwrap(); // still recording
         assert!(!s.retranscribe("b").unwrap());
         assert!(!s.retranscribe("nope").unwrap());
+    }
+
+    #[test]
+    fn peaks_round_trip_and_missing_list() {
+        let s = Store::open_in_memory().unwrap();
+        transcribed(&s, "a", 1, "text");
+        assert_eq!(s.get("a").unwrap().unwrap().peaks, None);
+        assert_eq!(s.next_missing_peaks().unwrap().map(|(i, _)| i).as_deref(), Some("a"));
+        s.set_peaks("a", &[1, 2, 255]).unwrap();
+        assert_eq!(s.get("a").unwrap().unwrap().peaks, Some(vec![1, 2, 255]));
+        assert_eq!(s.next_missing_peaks().unwrap(), None);
+    }
+
+    #[test]
+    fn failed_backfill_is_not_retried() {
+        let s = Store::open_in_memory().unwrap();
+        transcribed(&s, "a", 1, "text");
+        s.set_peaks("a", &[]).unwrap();
+        assert_eq!(s.next_missing_peaks().unwrap(), None);
+        assert_eq!(s.get("a").unwrap().unwrap().peaks, Some(vec![]));
+    }
+
+    #[test]
+    fn v4_database_gains_peaks_column() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("v4.db");
+        {
+            let s = Store::open(&p).unwrap();
+            transcribed(&s, "a", 1, "old memo");
+            s.conn.execute_batch("ALTER TABLE memos DROP COLUMN peaks; PRAGMA user_version = 4;").unwrap();
+        }
+        let s = Store::open(&p).unwrap();
+        assert_eq!(s.get("a").unwrap().unwrap().peaks, None);
+        s.set_peaks("a", &[9]).unwrap();
+        assert_eq!(s.get("a").unwrap().unwrap().peaks, Some(vec![9]));
     }
 }
