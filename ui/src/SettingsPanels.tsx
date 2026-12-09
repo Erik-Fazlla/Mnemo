@@ -1,15 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { IconBook, IconPlayerStopFilled, IconMicrophone, IconPlus, IconTrash, IconX } from "@tabler/icons-react";
 import { api, type DictWord, type Settings } from "./api";
-import { levelDb, levelVerdict } from "./format";
+import { levelVerdict } from "./format";
+import { Waveform } from "./Waveform";
 
 type Set = <K extends keyof Settings>(k: K, v: Settings[K]) => void;
 
-/** Microphone choice, boost and a live level meter (nothing is recorded or saved). */
+const HISTORY = 32;
+/** Same scaling as the recording overlay, so both show speech the same way. */
+const toBar = (rms: number) => Math.min(255, Math.round(Math.sqrt(rms * 6) * 255));
+
+/** Microphone choice, boost and a live waveform (nothing is recorded or saved). */
 export function MicPanel({ s, set }: { s: Settings; set: Set }) {
   const [mics, setMics] = useState<string[] | null>(null);
   const [testing, setTesting] = useState(false);
-  const [level, setLevel] = useState(0);
+  const [history, setHistory] = useState<number[]>(Array(HISTORY).fill(0));
   const [loudest, setLoudest] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const loudRef = useRef(0);
@@ -17,7 +23,7 @@ export function MicPanel({ s, set }: { s: Settings; set: Set }) {
   useEffect(() => {
     api.listMics().then(setMics).catch(() => setMics([]));
     const un = listen<number>("mic-level", (e) => {
-      setLevel(e.payload);
+      setHistory((h) => [...h.slice(1), toBar(e.payload)]);
       if (e.payload > loudRef.current) {
         loudRef.current = e.payload;
         setLoudest(e.payload);
@@ -29,7 +35,7 @@ export function MicPanel({ s, set }: { s: Settings; set: Set }) {
     };
   }, []);
 
-  // Restart the test when the device or boost changes, so the meter shows the new setting.
+  // Restart the test when the device or boost changes, so the waveform shows the new setting.
   useEffect(() => {
     if (!testing) return;
     loudRef.current = 0;
@@ -45,66 +51,69 @@ export function MicPanel({ s, set }: { s: Settings; set: Set }) {
     if (testing) {
       setTesting(false);
       await api.micTestStop();
-      setLevel(0);
+      setHistory(Array(HISTORY).fill(0));
     } else {
       setTesting(true);
     }
   };
 
-  const pct = Math.max(0, Math.min(100, ((levelDb(level) + 60) / 60) * 100));
   const verdict = levelVerdict(loudest);
 
   return (
     <>
-      <label className="field">
-        <span>Microphone</span>
-        <select value={s.micDevice} onChange={(e) => set("micDevice", e.target.value)}>
-          <option value="">Windows default{mics && mics[0] ? ` (${mics[0]})` : ""}</option>
-          {mics?.map((m) => (
-            <option key={m} value={m}>
-              {m}
-            </option>
-          ))}
-          {s.micDevice && mics && !mics.includes(s.micDevice) && (
-            <option value={s.micDevice}>{s.micDevice} (not connected)</option>
-          )}
-        </select>
-      </label>
+      <section className="group card">
+        <h3 className="label">Input</h3>
+        <label className="field">
+          <span>Microphone</span>
+          <select className="select" value={s.micDevice} onChange={(e) => set("micDevice", e.target.value)}>
+            <option value="">Windows default{mics && mics[0] ? ` (${mics[0]})` : ""}</option>
+            {mics?.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+            {s.micDevice && mics && !mics.includes(s.micDevice) && <option value={s.micDevice}>{s.micDevice} (not connected)</option>}
+          </select>
+        </label>
+        <label className="field">
+          <span className="field-head">
+            Boost
+            <strong className="num">
+              {s.micBoostDb > 0 ? "+" : ""}
+              {s.micBoostDb} dB
+            </strong>
+          </span>
+          <input
+            type="range"
+            className="range"
+            min={-12}
+            max={30}
+            step={1}
+            value={s.micBoostDb}
+            onChange={(e) => set("micBoostDb", Number(e.target.value))}
+            aria-label="Microphone boost in decibels"
+          />
+          <small>Raise it if your microphone is quiet. Mnemo also evens out quiet recordings, so this mainly helps very weak mics.</small>
+        </label>
+      </section>
 
-      <label className="field">
-        <span>
-          Boost <strong>{s.micBoostDb > 0 ? "+" : ""}{s.micBoostDb} dB</strong>
-        </span>
-        <input
-          type="range"
-          min={-12}
-          max={30}
-          step={1}
-          value={s.micBoostDb}
-          onChange={(e) => set("micBoostDb", Number(e.target.value))}
-          aria-label="Microphone boost in decibels"
-        />
-        <small>
-          Raise it if your microphone is quiet. Mnemo also evens out quiet recordings before transcribing, so this
-          mainly helps very weak mics.
-        </small>
-      </label>
-
-      <div className="mic-test">
-        <button className="ghost" onClick={toggle}>
-          {testing ? "Stop test" : "Test microphone"}
-        </button>
-        <div className={`meter ${testing ? "on" : ""}`} aria-hidden="true">
-          <div className="meter-fill" style={{ width: `${testing ? pct : 0}%` }} />
-          <div className="meter-zone" title="Good speaking level" />
+      <section className="group card">
+        <div className="group-head">
+          <h3 className="label">Test</h3>
+          <button className={`btn ${testing ? "" : "primary"}`} onClick={toggle}>
+            {testing ? <IconPlayerStopFilled size={14} aria-hidden="true" /> : <IconMicrophone size={16} aria-hidden="true" />}
+            {testing ? "Stop test" : "Test microphone"}
+          </button>
         </div>
-      </div>
-      {testing && (
-        <small className={`mic-verdict ${verdict.tone}`}>
-          {loudest > 0 ? verdict.text : "Say a sentence in your normal voice…"}
-        </small>
-      )}
-      {error && <small className="form-error">{error}</small>}
+        <div className="mic-wave">
+          <div className="good-band" aria-hidden="true" title="Good speaking level" />
+          <Waveform peaks={testing ? history : null} bars={HISTORY} height={56} tone={testing && loudest > 0 && verdict.tone === "bad" ? "amber" : "accent"} />
+        </div>
+        <p className={`mic-verdict ${testing && loudest > 0 ? verdict.tone : ""}`} aria-live="polite">
+          {!testing ? "Press Test microphone and talk. Nothing is recorded." : loudest > 0 ? verdict.text : "Say a sentence in your normal voice…"}
+        </p>
+        {error && <small className="form-error">{error}</small>}
+      </section>
     </>
   );
 }
@@ -114,6 +123,48 @@ const splitHeard = (v: string) =>
     .split(",")
     .map((x) => x.trim())
     .filter(Boolean);
+
+/** One word: its misheard forms as removable chips, plus an inline field to add another. */
+function WordRow({ d, onChange, onRemove }: { d: DictWord; onChange: (d: DictWord) => void; onRemove: () => void }) {
+  const [draft, setDraft] = useState("");
+  const addHeard = () => {
+    const h = splitHeard(draft).filter((x) => !d.heard.some((y) => y.toLowerCase() === x.toLowerCase()));
+    if (h.length) onChange({ ...d, heard: [...d.heard, ...h] });
+    setDraft("");
+  };
+  return (
+    <li>
+      <strong className="dict-word">{d.word}</strong>
+      <div className="dict-heard">
+        {d.heard.map((h) => (
+          <span key={h} className="chip">
+            {h}
+            <button className="chip-x" onClick={() => onChange({ ...d, heard: d.heard.filter((x) => x !== h) })} aria-label={`Stop fixing ${h}`}>
+              <IconX size={11} />
+            </button>
+          </span>
+        ))}
+        <input
+          className="heard-add"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              addHeard();
+            }
+          }}
+          onBlur={addHeard}
+          placeholder={d.heard.length ? "+ add" : "+ what Mnemo wrote instead"}
+          aria-label={`What Mnemo wrote instead of ${d.word}`}
+        />
+      </div>
+      <button className="icon-btn danger" onClick={onRemove} aria-label={`Remove ${d.word}`} title="Remove">
+        <IconTrash size={16} />
+      </button>
+    </li>
+  );
+}
 
 /** Words Mnemo should know, and what it wrote instead when it misheard them. */
 export function DictionaryPanel({ s, set }: { s: Settings; set: Set }) {
@@ -139,12 +190,13 @@ export function DictionaryPanel({ s, set }: { s: Settings; set: Set }) {
 
   return (
     <>
-      <p className="muted panel-intro">
-        Names, products and made-up words Mnemo doesn't know, like <em>Obsidian</em> or <em>Tauri</em>. Mnemo listens
-        for them, and if you add what it wrote instead (for example <em>Oxideon</em>), it fixes that in every new memo.
+      <p className="panel-intro">
+        Names, products and made-up words Mnemo doesn't know, like <em>Obsidian</em> or <em>Tauri</em>. Mnemo listens for
+        them, and if you add what it wrote instead (for example <em>Oxideon</em>), it fixes that in every new memo.
       </p>
-      <div className="dict-add">
+      <div className="dict-add card">
         <input
+          className="input"
           value={word}
           onChange={(e) => setWord(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && add()}
@@ -153,40 +205,38 @@ export function DictionaryPanel({ s, set }: { s: Settings; set: Set }) {
           maxLength={80}
         />
         <input
+          className="input"
           value={heard}
           onChange={(e) => setHeard(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && add()}
-          placeholder="Mnemo wrote instead (optional), e.g. Oxideon, Οψίντιαν"
+          placeholder="Wrote instead (optional), e.g. Oxideon"
           aria-label="What Mnemo wrote instead"
         />
-        <button className="ghost" onClick={add} disabled={!word.trim()}>
+        <button className="btn primary" onClick={add} disabled={!word.trim()}>
+          <IconPlus size={16} aria-hidden="true" />
           Add
         </button>
       </div>
       {list.length === 0 ? (
-        <p className="muted">No words yet.</p>
+        <div className="dict-empty card">
+          <IconBook size={20} aria-hidden="true" />
+          <p>
+            Add names and made-up words, like <em>Obsidian</em>. If Mnemo writes something else, add that too.
+          </p>
+        </div>
       ) : (
-        <ul className="dict-list">
+        <ul className="dict-list card">
           {list.map((d, i) => (
-            <li key={d.word}>
-              <strong>{d.word}</strong>
-              <input
-                value={d.heard.join(", ")}
-                onChange={(e) =>
-                  update(list.map((x, j) => (j === i ? { ...x, heard: e.target.value.split(",").map((t) => t.trimStart()) } : x)))
-                }
-                onBlur={() => update(list.map((x, j) => (j === i ? { ...x, heard: splitHeard(x.heard.join(",")) } : x)))}
-                placeholder="also fix: …"
-                aria-label={`What Mnemo wrote instead of ${d.word}`}
-              />
-              <button className="link" onClick={() => update(list.filter((_, j) => j !== i))} aria-label={`Remove ${d.word}`}>
-                Remove
-              </button>
-            </li>
+            <WordRow
+              key={d.word}
+              d={d}
+              onChange={(nd) => update(list.map((x, j) => (j === i ? nd : x)))}
+              onRemove={() => update(list.filter((_, j) => j !== i))}
+            />
           ))}
         </ul>
       )}
-      <small className="muted">Changes apply to new memos. To fix an older one, open it and click Transcribe again.</small>
+      <small className="help">Changes apply to new memos. To fix an older one, open it and click Transcribe again.</small>
     </>
   );
 }

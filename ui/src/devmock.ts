@@ -163,7 +163,11 @@ export function installDevMock() {
             selected: { id: "large-v3-turbo-q8_0", label: "Whisper large-v3-turbo (recommended, 874 MB)", file: "", size: 874188075 },
             installed: params.has("ready") || SHOTS || EMPTY,
             downloading: false,
-            options: [{ id: "large-v3-turbo-q8_0", label: "Whisper large-v3-turbo (recommended, 874 MB)", file: "", size: 874188075 }],
+            options: [
+              { id: "large-v3-turbo-q8_0", label: "Whisper large-v3-turbo (recommended, 874 MB)", file: "", size: 874188075 },
+              { id: "large-v3-turbo-q5_0", label: "Whisper large-v3-turbo, compact (574 MB)", file: "", size: 574041195 },
+              { id: "large-v3-turbo", label: "Whisper large-v3-turbo, full precision (1.6 GB)", file: "", size: 1624555275 },
+            ],
             gpu: true,
           },
         };

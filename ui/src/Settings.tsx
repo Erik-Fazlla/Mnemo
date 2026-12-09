@@ -6,6 +6,8 @@ import { api, type AppStatus, type RestorePreview, type Settings, type UpdateInf
 import { bytes, fullDate } from "./format";
 import { acceleratorFrom, hotkeyLabel, mouseHotkeyFrom, type Capture } from "./hotkey";
 import { DictionaryPanel, MicPanel } from "./SettingsPanels";
+import type { ReactNode } from "react";
+import { IconAdjustments, IconBook, IconDatabase, IconMicrophone } from "@tabler/icons-react";
 
 const TABS = [
   ["general", "General"],
@@ -14,6 +16,30 @@ const TABS = [
   ["data", "Data and updates"],
 ] as const;
 export type Tab = (typeof TABS)[number][0];
+const TAB_ICONS: Record<Tab, ReactNode> = {
+  general: <IconAdjustments size={18} aria-hidden="true" />,
+  mic: <IconMicrophone size={18} aria-hidden="true" />,
+  dictionary: <IconBook size={18} aria-hidden="true" />,
+  data: <IconDatabase size={18} aria-hidden="true" />,
+};
+const MODEL_NAMES: Record<string, [string, string]> = {
+  "large-v3-turbo-q8_0": ["Recommended", "Best balance of size and speed"],
+  "large-v3-turbo-q5_0": ["Compact", "Smallest download, nearly as good"],
+  "large-v3-turbo": ["Full precision", "Largest; no more accurate in tests"],
+};
+
+/** A labelled on/off row with a switch. */
+function Toggle({ title, help, checked, onChange }: { title: string; help?: string; checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <label className="setting-row">
+      <span>
+        {title}
+        {help && <small>{help}</small>}
+      </span>
+      <input type="checkbox" className="switch" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+    </label>
+  );
+}
 
 export function SettingsDialog({
   onClose,
@@ -169,252 +195,257 @@ export function SettingsDialog({
 
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
-        <h2 id="settings-title">Settings</h2>
-        <div className="tabs" role="tablist" aria-label="Settings sections">
+      <div className="modal settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <nav className="settings-nav" role="tablist" aria-orientation="vertical" aria-label="Settings sections">
+          <h2 id="settings-title">Settings</h2>
           {TABS.map(([id, label]) => (
-            <button
-              key={id}
-              role="tab"
-              aria-selected={tab === id}
-              className={`tab ${tab === id ? "active" : ""}`}
-              onClick={() => setTab(id)}
-            >
-              {label}
-              {id === "dictionary" && s.dictionary.length > 0 && <span className="count">{s.dictionary.length}</span>}
+            <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? "on" : ""} onClick={() => setTab(id)}>
+              {TAB_ICONS[id]}
+              <span>{label}</span>
+              {id === "dictionary" && s.dictionary.length > 0 && <span className="chip">{s.dictionary.length}</span>}
             </button>
           ))}
-        </div>
+        </nav>
 
-        <div className="tab-body" role="tabpanel">
-        {tab === "general" && (
-        <>
+        <div className="settings-body" role="tabpanel">
+          {tab === "general" && (
+            <>
+              <section className="group card">
+                <h3 className="label">Recording</h3>
+                <label className="field">
+                  <span>Record hotkey</span>
+                  <input
+                    readOnly
+                    className={`input hotkey ${capturing ? "capturing" : ""}`}
+                    value={capturing ? "Press a key combo or a mouse button…" : hotkeyLabel(s.hotkey)}
+                    onFocus={() => {
+                      setCapturing(true);
+                      setHotkeyHint(null);
+                    }}
+                    onBlur={() => setCapturing(false)}
+                    onKeyDown={(e) => {
+                      e.preventDefault();
+                      if (e.key === "Escape") {
+                        (e.target as HTMLInputElement).blur();
+                        return;
+                      }
+                      apply(acceleratorFrom(e.nativeEvent), e.target as HTMLInputElement);
+                    }}
+                    onMouseDown={(e) => {
+                      if (!capturing || e.button === 0 || e.button === 2) return;
+                      e.preventDefault();
+                      apply(mouseHotkeyFrom(e.nativeEvent), e.target as HTMLInputElement);
+                    }}
+                    onMouseUp={(e) => e.button !== 0 && e.preventDefault()}
+                    onAuxClick={(e) => e.preventDefault()}
+                  />
+                  {hotkeyHint && <small className="form-error">{hotkeyHint}</small>}
+                  <small>
+                    Hold it while you talk, or tap to start and tap again to stop. Esc cancels a recording. Mouse side
+                    buttons and the middle button work too; click here, then press one.
+                  </small>
+                </label>
+                <Toggle title="Start and stop sound" help="A short chime when recording starts and stops." checked={s.chime} onChange={(v) => set("chime", v)} />
+                <Toggle
+                  title="Remember where I was"
+                  help="Saves the app and window you were in when you recorded."
+                  checked={s.captureContext}
+                  onChange={(v) => set("captureContext", v)}
+                />
+              </section>
 
-        <label className="field">
-          <span>Record hotkey</span>
-          <input
-            readOnly
-            className={`hotkey ${capturing ? "capturing" : ""}`}
-            value={capturing ? "Press a key combo or a mouse button…" : hotkeyLabel(s.hotkey)}
-            onFocus={() => {
-              setCapturing(true);
-              setHotkeyHint(null);
-            }}
-            onBlur={() => setCapturing(false)}
-            onKeyDown={(e) => {
-              e.preventDefault();
-              if (e.key === "Escape") {
-                (e.target as HTMLInputElement).blur();
-                return;
-              }
-              apply(acceleratorFrom(e.nativeEvent), e.target as HTMLInputElement);
-            }}
-            onMouseDown={(e) => {
-              if (!capturing || e.button === 0 || e.button === 2) return;
-              e.preventDefault();
-              apply(mouseHotkeyFrom(e.nativeEvent), e.target as HTMLInputElement);
-            }}
-            onMouseUp={(e) => e.button !== 0 && e.preventDefault()}
-            onAuxClick={(e) => e.preventDefault()}
-          />
-          {hotkeyHint && <small className="form-error">{hotkeyHint}</small>}
-          <small>Hold it while you talk, or tap to start and tap again to stop. Esc cancels a recording. Mouse side buttons and the middle button work too; click here, then press one.</small>
-        </label>
+              <section className="group card">
+                <h3 className="label">Language and model</h3>
+                <label className="field">
+                  <span>Language</span>
+                  <select className="select" value={s.language} onChange={(e) => set("language", e.target.value as Settings["language"])}>
+                    <option value="auto">Automatic (Greek, English or mixed)</option>
+                    <option value="el">Always Greek</option>
+                    <option value="en">Always English</option>
+                  </select>
+                  <small>Automatic works best if you switch languages.</small>
+                </label>
+                <div className="field">
+                  <span>Speech model</span>
+                  <div className="model-cards" role="radiogroup" aria-label="Speech model">
+                    {status?.model.options.map((o) => {
+                      const [name, note] = MODEL_NAMES[o.id] ?? [o.label, ""];
+                      return (
+                        <label key={o.id} className={`model-card card ${s.model === o.id ? "on" : ""}`}>
+                          <input type="radio" name="model" value={o.id} checked={s.model === o.id} onChange={() => set("model", o.id)} />
+                          <strong>{name}</strong>
+                          <span className="num size">{bytes(o.size)}</span>
+                          {note && <small>{note}</small>}
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <small>
+                    All three are the same Whisper model stored at different precision; in tests on real Greek and English
+                    memos the recommended one was as accurate as full precision.{" "}
+                    {status?.model.gpu ? "Runs on your NVIDIA GPU." : "Runs on the CPU."} Changing it downloads the new
+                    model.
+                  </small>
+                </div>
+              </section>
 
-        <label className="field">
-          <span>Language</span>
-          <select value={s.language} onChange={(e) => set("language", e.target.value as Settings["language"])}>
-            <option value="auto">Automatic (Greek, English or mixed)</option>
-            <option value="el">Always Greek</option>
-            <option value="en">Always English</option>
-          </select>
-          <small>Automatic works best if you switch languages.</small>
-        </label>
-
-        <label className="field">
-          <span>Speech model</span>
-          <select value={s.model} onChange={(e) => set("model", e.target.value)}>
-            {status?.model.options.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.label}
-              </option>
-            ))}
-          </select>
-          <small>
-            All three are the same Whisper model stored at different precision. In tests on real Greek and English
-            memos, full precision was no more accurate than the recommended one, which is half the size and loads
-            faster. Compact saves disk space and was about as good. {status?.model.gpu ? "Runs on your NVIDIA GPU." : "Runs on the CPU."}{" "}
-            Changing it downloads the new model.
-          </small>
-        </label>
-
-        <label className="check">
-          <input type="checkbox" checked={s.chime} onChange={(e) => set("chime", e.target.checked)} />
-          <span>Play a short sound when recording starts and stops</span>
-        </label>
-
-        <label className="check">
-          <input type="checkbox" checked={s.captureContext} onChange={(e) => set("captureContext", e.target.checked)} />
-          <span>Remember which app and window I was in when recording</span>
-        </label>
-
-        <label className="check">
-          <input type="checkbox" checked={autostart} onChange={(e) => setAutostart(e.target.checked)} />
-          <span>Start Mnemo with Windows (quietly, in the tray)</span>
-        </label>
-        </>
-        )}
-
-        {tab === "mic" && <MicPanel s={s} set={set} />}
-        {tab === "dictionary" && <DictionaryPanel s={s} set={set} />}
-
-        {tab === "data" && (
-        <>
-
-        <fieldset className="group">
-          <legend>Export to Obsidian / Markdown</legend>
-          <div className="folder-row">
-            <input
-              readOnly
-              value={s.exportFolder}
-              placeholder="Off: choose a folder, e.g. inside your Obsidian vault"
-              aria-label="Export folder"
-            />
-            <button
-              className="ghost"
-              onClick={async () => {
-                const dir = await open({ directory: true, multiple: false, title: "Export notes to…" });
-                if (typeof dir === "string") set("exportFolder", dir);
-              }}
-            >
-              Choose…
-            </button>
-            {s.exportFolder && (
-              <button className="ghost" onClick={() => set("exportFolder", "")} title="Turn export off">
-                Off
-              </button>
-            )}
-          </div>
-          <small>One note per memo, with date, length, the app you were in and the transcript. Notes you edit in Obsidian are never overwritten.</small>
-          <label className="check">
-            <input type="checkbox" checked={s.exportAuto} onChange={(e) => set("exportAuto", e.target.checked)} />
-            <span>Keep notes updated automatically</span>
-          </label>
-          <label className="check">
-            <input type="checkbox" checked={s.exportAudio} onChange={(e) => set("exportAudio", e.target.checked)} />
-            <span>
-              Copy the audio into the folder and embed it (about {s.compressAudio ? "0.2" : "2"} MB per minute)
-            </span>
-          </label>
-          <div className="folder-row">
-            <button
-              className="ghost"
-              disabled={!s.exportFolder || busy}
-              onClick={async () => {
-                setBusy(true);
-                setExportMsg(null);
-                try {
-                  await api.saveSettings(s);
-                  const r = await api.exportAll();
-                  setExportMsg(
-                    `Exported ${r.written + r.unchanged} notes` +
-                      (r.keptUserEdits ? `, left ${r.keptUserEdits} you edited` : "") +
-                      (r.failed ? `, ${r.failed} failed (see log)` : "") +
-                      ".",
-                  );
-                } catch (e) {
-                  setExportMsg(String(e));
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            >
-              Export all now
-            </button>
-            {exportMsg && <small>{exportMsg}</small>}
-          </div>
-        </fieldset>
-
-        <fieldset className="group">
-          <legend>Recordings and backup</legend>
-          <label className="check">
-            <input type="checkbox" checked={s.compressAudio} onChange={(e) => set("compressAudio", e.target.checked)} />
-            <span>
-              Compress recordings after they are transcribed (about 0.2 MB per minute instead of 1.9 MB; older
-              recordings are compressed too)
-            </span>
-          </label>
-          <div className="folder-row">
-            <button className="ghost" onClick={backupNow} disabled={backupBusy || !!restore}>
-              Back up now…
-            </button>
-            <button className="ghost" onClick={pickRestore} disabled={backupBusy || !!restore}>
-              Restore from backup…
-            </button>
-          </div>
-          <small>
-            A backup is one .zip file with all memos, recordings and settings. Keep it on a USB stick or in cloud
-            storage. Speech models are not included; they download again.
-          </small>
-          {restore && (
-            <div className="confirm" role="alert">
-              <p>
-                <strong>
-                  Restore the backup from {fullDate(restore.backup.createdAt)} ({restore.backup.memos} memos)?
-                </strong>{" "}
-                It replaces your current {restore.currentMemos} memos, recordings and settings. They are not deleted:
-                Mnemo keeps them in the <em>before-restore</em> folder inside its data folder. Mnemo restarts.
-              </p>
-              <div className="folder-row">
-                <button className="primary" onClick={confirmRestore} disabled={backupBusy}>
-                  Restore and restart
-                </button>
-                <button className="ghost" onClick={cancelRestore} disabled={backupBusy}>
-                  Cancel
-                </button>
-              </div>
-            </div>
+              <section className="group card">
+                <h3 className="label">Startup</h3>
+                <Toggle title="Start with Windows" help="Quietly, in the tray." checked={autostart} onChange={setAutostart} />
+              </section>
+            </>
           )}
-          {backupMsg && <small className="backup-msg">{backupMsg}</small>}
-        </fieldset>
 
-        <fieldset className="group">
-          <legend>Updates{version && <span className="muted"> · you have Mnemo {version}</span>}</legend>
-          <label className="check">
-            <input type="checkbox" checked={s.checkUpdates} onChange={(e) => set("checkUpdates", e.target.checked)} />
-            <span>Check for new versions automatically (fetches a small file from GitHub; nothing about your memos is sent)</span>
-          </label>
-          <div className="folder-row">
-            {update ? (
-              <button className="primary" onClick={installNow} disabled={updating}>
-                Install Mnemo {update.version} and restart
-              </button>
-            ) : (
-              <button className="ghost" onClick={checkNow} disabled={updating}>
-                {updating ? "Checking…" : "Check for updates now"}
-              </button>
-            )}
-            {updateMsg && <small>{updateMsg}</small>}
-          </div>
-        </fieldset>
-        </>
-        )}
+          {tab === "mic" && <MicPanel s={s} set={set} />}
+          {tab === "dictionary" && <DictionaryPanel s={s} set={set} />}
+
+          {tab === "data" && (
+            <>
+              <section className="group card">
+                <h3 className="label">Export to Obsidian / Markdown</h3>
+                <div className="folder-row">
+                  <input
+                    readOnly
+                    className="input"
+                    value={s.exportFolder}
+                    placeholder="Off: choose a folder, e.g. inside your Obsidian vault"
+                    aria-label="Export folder"
+                  />
+                  <button
+                    className="btn"
+                    onClick={async () => {
+                      const dir = await open({ directory: true, multiple: false, title: "Export notes to…" });
+                      if (typeof dir === "string") set("exportFolder", dir);
+                    }}
+                  >
+                    Choose…
+                  </button>
+                  {s.exportFolder && (
+                    <button className="btn" onClick={() => set("exportFolder", "")} title="Turn export off">
+                      Off
+                    </button>
+                  )}
+                </div>
+                <small className="help">
+                  One note per memo, with date, length, the app you were in and the transcript. Notes you edit in Obsidian
+                  are never overwritten.
+                </small>
+                <Toggle title="Keep notes updated automatically" checked={s.exportAuto} onChange={(v) => set("exportAuto", v)} />
+                <Toggle
+                  title="Copy the audio into the folder"
+                  help={`Embeds it in the note, about ${s.compressAudio ? "0.2" : "2"} MB per minute.`}
+                  checked={s.exportAudio}
+                  onChange={(v) => set("exportAudio", v)}
+                />
+                <div className="folder-row">
+                  <button
+                    className="btn"
+                    disabled={!s.exportFolder || busy}
+                    onClick={async () => {
+                      setBusy(true);
+                      setExportMsg(null);
+                      try {
+                        await api.saveSettings(s);
+                        const r = await api.exportAll();
+                        setExportMsg(
+                          `Exported ${r.written + r.unchanged} notes` +
+                            (r.keptUserEdits ? `, left ${r.keptUserEdits} you edited` : "") +
+                            (r.failed ? `, ${r.failed} failed (see log)` : "") +
+                            ".",
+                        );
+                      } catch (e) {
+                        setExportMsg(String(e));
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  >
+                    Export all now
+                  </button>
+                  {exportMsg && <small className="help">{exportMsg}</small>}
+                </div>
+              </section>
+
+              <section className="group card">
+                <h3 className="label">Recordings and backup</h3>
+                <Toggle
+                  title="Compress recordings"
+                  help="After transcription: about 0.2 MB per minute instead of 1.9 MB. Older recordings are compressed too."
+                  checked={s.compressAudio}
+                  onChange={(v) => set("compressAudio", v)}
+                />
+                <div className="folder-row">
+                  <button className="btn" onClick={backupNow} disabled={backupBusy || !!restore}>
+                    Back up now…
+                  </button>
+                  <button className="btn" onClick={pickRestore} disabled={backupBusy || !!restore}>
+                    Restore from backup…
+                  </button>
+                </div>
+                <small className="help">
+                  A backup is one .zip file with all memos, recordings and settings. Keep it on a USB stick or in cloud
+                  storage. Speech models are not included; they download again.
+                </small>
+                {restore && (
+                  <div className="confirm" role="alert">
+                    <p>
+                      <strong>
+                        Restore the backup from {fullDate(restore.backup.createdAt)} ({restore.backup.memos} memos)?
+                      </strong>{" "}
+                      It replaces your current {restore.currentMemos} memos, recordings and settings. They are not deleted:
+                      Mnemo keeps them in the <em>before-restore</em> folder inside its data folder. Mnemo restarts.
+                    </p>
+                    <div className="folder-row">
+                      <button className="btn primary" onClick={confirmRestore} disabled={backupBusy}>
+                        Restore and restart
+                      </button>
+                      <button className="btn" onClick={cancelRestore} disabled={backupBusy}>
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {backupMsg && <small className="help backup-msg">{backupMsg}</small>}
+              </section>
+
+              <section className="group card">
+                <h3 className="label">Updates{version && <span className="version"> · you have Mnemo {version}</span>}</h3>
+                <Toggle
+                  title="Check for new versions"
+                  help="Fetches a small file from GitHub; nothing about your memos is sent."
+                  checked={s.checkUpdates}
+                  onChange={(v) => set("checkUpdates", v)}
+                />
+                <div className="folder-row">
+                  {update ? (
+                    <button className="btn primary" onClick={installNow} disabled={updating}>
+                      Install Mnemo {update.version} and restart
+                    </button>
+                  ) : (
+                    <button className="btn" onClick={checkNow} disabled={updating}>
+                      {updating ? "Checking…" : "Check for updates now"}
+                    </button>
+                  )}
+                  {updateMsg && <small className="help">{updateMsg}</small>}
+                </div>
+              </section>
+            </>
+          )}
         </div>
 
-        {error && <p className="form-error">{error}</p>}
-
-        <div className="modal-actions">
+        <footer className="settings-foot">
           <button className="link" onClick={() => api.openDataFolder()}>
             Open data folder
           </button>
+          {error && <p className="form-error">{error}</p>}
           <span className="spacer" />
-          <button className="ghost" onClick={onClose}>
+          <button className="btn" onClick={onClose}>
             Cancel
           </button>
-          <button className="primary" onClick={save} disabled={busy}>
+          <button className="btn primary" onClick={save} disabled={busy}>
             Save
           </button>
-        </div>
+        </footer>
       </div>
     </div>
   );
