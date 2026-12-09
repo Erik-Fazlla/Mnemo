@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceleratorFrom, hotkeyLabel, mouseHotkeyFrom } from "./hotkey";
+import { acceleratorFrom, hotkeyLabel, mouseHotkeyFrom, sameHotkey } from "./hotkey";
 
 const key = (code: string, k = "x", mods: Partial<Record<"ctrlKey" | "altKey" | "shiftKey" | "metaKey", boolean>> = {}) => ({
   code,
@@ -56,5 +56,13 @@ describe("mouseHotkeyFrom", () => {
   it("labels mouse hotkeys", () => {
     expect(hotkeyLabel("Mouse4")).toBe("Mouse 4 (back button)");
     expect(hotkeyLabel("Ctrl+Shift+Space")).toBe("Ctrl+Shift+Space");
+  });
+});
+
+describe("sameHotkey", () => {
+  it("ignores order and case of modifiers", () => {
+    expect(sameHotkey("Ctrl+Shift+Space", "shift+ctrl+Space")).toBe(true);
+    expect(sameHotkey("Ctrl+Shift+Space", "Ctrl+Space")).toBe(false);
+    expect(sameHotkey("", "")).toBe(false);
   });
 });

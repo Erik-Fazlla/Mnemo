@@ -158,6 +158,7 @@ export function installDevMock() {
           transcribing: SHOTS || EMPTY ? null : "m1",
           queue: SHOTS || EMPTY ? 0 : 1,
           hotkey: "Ctrl+Alt+Space",
+          dictationHotkey: "Ctrl+Shift+Space",
           dataDir: "C:/Users/me/AppData/Roaming/com.erikfazlla.mnemo",
           model: {
             selected: { id: "large-v3-turbo-q8_0", label: "Whisper large-v3-turbo (recommended, 874 MB)", file: "", size: 874188075 },
@@ -174,7 +175,7 @@ export function installDevMock() {
       case "list_trash":
         return [{ ...memos[2], id: "t1", status: "cancelled", transcript: null }];
       case "get_settings":
-        return { hotkey: "Ctrl+Shift+Space", language: "auto", captureContext: true, model: "large-v3-turbo-q8_0", dictionary: [{ word: "Obsidian", heard: ["Oxideon"] }, { word: "Tauri", heard: [] }], micDevice: "", micBoostDb: 0, exportFolder: "D:\\Obsidian Vault\\Mnemo", exportAuto: true, exportAudio: false, chime: true, checkUpdates: true, compressAudio: true };
+        return { hotkey: "Ctrl+Alt+Space", dictationHotkey: "Ctrl+Shift+Space", dictationSave: false, language: "auto", captureContext: true, model: "large-v3-turbo-q8_0", dictionary: [{ word: "Obsidian", heard: ["Oxideon"] }, { word: "Tauri", heard: [] }], micDevice: "", micBoostDb: 0, exportFolder: "D:\\Obsidian Vault\\Mnemo", exportAuto: true, exportAudio: false, chime: true, checkUpdates: true, compressAudio: true };
       case "create_note": {
         const id = `n${Date.now()}`;
         memos.unshift({ id, startedAt: Date.now(), durationMs: null, status: "done", transcript: "", language: null, engine: "typed", error: null, edited: false, audioPath: "", reminder: null, context: null, peaks: null });
@@ -223,14 +224,27 @@ export function installOverlayDemo() {
   mockIPC(() => null, { shouldMockEvents: true });
   if (!params.has("demo")) return;
   const quiet = params.has("quiet");
+  const kind = params.has("dictation") ? "dictation" : "memo";
   setTimeout(() => {
-    emit("recorder", { recording: true, mode: "toggle", startedAt: Date.now() });
+    emit("recorder", { recording: true, kind, mode: "toggle", startedAt: Date.now() });
     let t = 0;
     const timer = window.setInterval(() => {
       t += 1;
       const speech = 0.04 * Math.abs(Math.sin(t / 3)) * (0.4 + Math.random() * 0.8);
       emit("level", quiet ? 0.002 * Math.random() : speech);
     }, 66);
+    if (params.has("writing") || params.has("admin")) {
+      setTimeout(() => {
+        clearInterval(timer);
+        emit("recorder", { recording: false, kind, mode: "hold", startedAt: null, outcome: "writing" });
+        if (params.has("admin")) {
+          setTimeout(
+            () => emit("dictation", { message: "Task Manager runs as administrator, so Mnemo can't type there. Press Ctrl+V to paste." }),
+            900,
+          );
+        }
+      }, 2500);
+    }
     if (params.has("saved")) {
       setTimeout(() => {
         clearInterval(timer);

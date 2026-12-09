@@ -1,6 +1,8 @@
 //! whisper.cpp engine behind a small trait, so another engine can be added later.
 
 use anyhow::{anyhow, Result};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use mnemo_core::resample::{auto_gain, max_window_rms};
 use mnemo_core::text::{collapse_repeats, has_repetition_loop};
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState};
@@ -18,6 +20,26 @@ pub struct Options<'a> {
     pub vocabulary: &'a str,
     /// Raise quiet recordings to a normal level before transcribing (see `auto_gain`).
     pub auto_level: bool,
+    /// When this flag turns true, whisper stops early and `transcribe` returns `Aborted`.
+    /// It must outlive the call (it lives in the app state).
+    pub abort: Option<&'a Arc<AtomicBool>>,
+}
+
+/// Returned (as the error) when `Options::abort` stopped a transcription.
+#[derive(Debug)]
+pub struct Aborted;
+
+impl std::fmt::Display for Aborted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("transcription aborted")
+    }
+}
+
+impl std::error::Error for Aborted {}
+
+unsafe extern "C" fn abort_requested(user_data: *mut std::ffi::c_void) -> bool {
+    // SAFETY: user_data is the AtomicBool inside an Arc that outlives the whisper call.
+    unsafe { (*(user_data as *const AtomicBool)).load(Ordering::Relaxed) }
 }
 
 pub trait Transcriber: Send {
@@ -110,6 +132,7 @@ impl Whisper {
 
     /// One whisper pass. Returns the state too, so the caller can run language detection on it
     /// (which then reuses the reduced encoder context set by this pass).
+    #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
         audio: &[f32],
@@ -118,6 +141,7 @@ impl Whisper {
         audio_ctx: i32,
         strategy: SamplingStrategy,
         temperature: f32,
+        abort: Option<&Arc<AtomicBool>>,
     ) -> Result<(Transcript, WhisperState)> {
         let mut state = self.ctx.create_state().map_err(|e| anyhow!("create state: {e:?}"))?;
         let mut p = FullParams::new(strategy);
@@ -138,7 +162,18 @@ impl Whisper {
         if !prompt.is_empty() {
             p.set_initial_prompt(&prompt);
         }
-        state.full(p, audio).map_err(|e| anyhow!("transcribe: {e:?}"))?;
+        if let Some(flag) = abort {
+            // SAFETY: a plain extern fn reading an AtomicBool whose Arc outlives this call.
+            unsafe {
+                p.set_abort_callback(Some(abort_requested));
+                p.set_abort_callback_user_data(Arc::as_ptr(flag) as *mut std::ffi::c_void);
+            }
+        }
+        let result = state.full(p, audio);
+        if abort.is_some_and(|f| f.load(Ordering::Relaxed)) {
+            return Err(Aborted.into());
+        }
+        result.map_err(|e| anyhow!("transcribe: {e:?}"))?;
         let n = state.full_n_segments().map_err(|e| anyhow!("{e:?}"))?;
         let mut parts = Vec::with_capacity(n as usize);
         for i in 0..n {
@@ -170,10 +205,10 @@ impl Whisper {
     /// the pass only when the memo turns out to be in the other language.
     fn run_cpu_fast(&mut self, audio: &[f32], opts: &Options, ctx_n: i32, strategy: SamplingStrategy) -> Result<Transcript> {
         if opts.language != "auto" {
-            return Ok(self.run(audio, opts.language, opts.vocabulary, ctx_n, strategy, 0.0)?.0);
+            return Ok(self.run(audio, opts.language, opts.vocabulary, ctx_n, strategy, 0.0, opts.abort)?.0);
         }
         let first_lang = self.last_lang;
-        let (mut tr, state) = self.run(audio, first_lang, opts.vocabulary, ctx_n, strategy.clone(), 0.0)?;
+        let (mut tr, state) = self.run(audio, first_lang, opts.vocabulary, ctx_n, strategy.clone(), 0.0, opts.abort)?;
         let detected = state
             .lang_detect(0, Self::threads() as usize)
             .ok()
@@ -182,7 +217,7 @@ impl Whisper {
         drop(state);
         if detected != first_lang {
             log::info!("language looks like {detected}, not {first_lang}; transcribing again");
-            tr = self.run(audio, detected, opts.vocabulary, ctx_n, strategy, 0.0)?.0;
+            tr = self.run(audio, detected, opts.vocabulary, ctx_n, strategy, 0.0, opts.abort)?.0;
         }
         self.last_lang = detected;
         tr.language = Some(detected.to_string());
@@ -226,14 +261,14 @@ impl Transcriber for Whisper {
             // Beam search and full context are cheap on the GPU.
             let lang = full_lang();
             let s = SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 };
-            let mut t = self.run(audio, lang, opts.vocabulary, 0, s, 0.0)?.0;
+            let mut t = self.run(audio, lang, opts.vocabulary, 0, s, 0.0, opts.abort)?.0;
             t.language = Some(lang.to_string());
             t
         } else if cpu_ctx > 0 {
             self.run_cpu_fast(audio, opts, cpu_ctx, SamplingStrategy::Greedy { best_of: 1 })?
         } else {
             let lang = full_lang();
-            let mut t = self.run(audio, lang, opts.vocabulary, 0, SamplingStrategy::Greedy { best_of: 1 }, 0.0)?.0;
+            let mut t = self.run(audio, lang, opts.vocabulary, 0, SamplingStrategy::Greedy { best_of: 1 }, 0.0, opts.abort)?.0;
             t.language = Some(lang.to_string());
             t
         };
@@ -246,7 +281,7 @@ impl Transcriber for Whisper {
         }
         log::warn!("repetition loop detected, retrying with sampling at full context");
         let lang = first.language.clone().unwrap_or_else(|| self.last_lang.to_string());
-        let (mut second, _) = self.run(audio, &lang, opts.vocabulary, 0, SamplingStrategy::Greedy { best_of: 5 }, 0.4)?;
+        let (mut second, _) = self.run(audio, &lang, opts.vocabulary, 0, SamplingStrategy::Greedy { best_of: 5 }, 0.4, opts.abort)?;
         second.language = Some(lang);
         let pick = if has_repetition_loop(&second.text) { first } else { second };
         Ok(Transcript { text: collapse_repeats(&pick.text), language: pick.language })

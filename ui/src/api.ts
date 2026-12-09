@@ -66,6 +66,7 @@ export interface AppStatus {
   queue: number;
   model: { selected: ModelInfo; installed: boolean; downloading: boolean; options: ModelInfo[]; gpu: boolean };
   hotkey: string;
+  dictationHotkey: string;
   dataDir: string;
 }
 
@@ -76,6 +77,10 @@ export interface DictWord {
 
 export interface Settings {
   hotkey: string;
+  /** Second hotkey: types what you say into the focused app. "" = off. */
+  dictationHotkey: string;
+  /** Also keep each dictation as a memo. */
+  dictationSave: boolean;
   language: "auto" | "el" | "en";
   captureContext: boolean;
   model: string;
@@ -114,10 +119,12 @@ export interface ModelProgress {
 
 export interface RecorderEvent {
   recording: boolean;
+  /** Memo (saved to the library) or dictation (typed into the focused app). */
+  kind?: "memo" | "dictation";
   mode: "hold" | "toggle";
   startedAt: number | null;
-  /** Sent once when a recording ends. */
-  outcome?: "saved" | "cancelled";
+  /** Sent once when a recording ends; "writing" = a dictation is being transcribed and typed. */
+  outcome?: "saved" | "cancelled" | "writing";
 }
 
 export const api = {

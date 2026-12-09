@@ -2,7 +2,7 @@
 //! handled strictly in order (press, release, toggle, cancel).
 
 use crate::recorder::Recorder;
-use crate::state::{lock, now_ms, year_month, Active, AppState, Input};
+use crate::state::{lock, now_ms, year_month, Active, AppState, Dictation, Input, Kind};
 use crate::tray::{self, TrayState};
 use mnemo_core::hotkey::{Action, Mode};
 use mnemo_core::mouse::MouseBinding;
@@ -22,10 +22,13 @@ const OVERLAY_CLOSE_MS: u64 = 260;
 #[serde(rename_all = "camelCase")]
 pub struct RecorderEvent {
     pub recording: bool,
+    /// "memo" or "dictation".
+    pub kind: &'static str,
     /// "hold" while the key is down and undecided, "toggle" after a tap.
     pub mode: &'static str,
     pub started_at: Option<i64>,
-    /// Set once, when a recording ends: "saved" or "cancelled", so the overlay can show it.
+    /// Set once, when a recording ends: "saved", "cancelled", or "writing" (a dictation being
+    /// transcribed and typed), so the overlay can show it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcome: Option<&'static str>,
 }
@@ -43,43 +46,59 @@ pub fn spawn(app: AppHandle) {
         .expect("spawn controller thread");
 }
 
+fn kind_str(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Memo => "memo",
+        Kind::Dictation => "dictation",
+    }
+}
+
+fn machine(st: &AppState, kind: Kind) -> &std::sync::Mutex<mnemo_core::hotkey::HotkeyMachine> {
+    match kind {
+        Kind::Memo => &st.machine,
+        Kind::Dictation => &st.dict_machine,
+    }
+}
+
 fn handle(app: &AppHandle, input: Input) {
     let st = app.state::<AppState>();
-    let action = {
-        let mut m = lock(&st.machine);
-        match input {
-            Input::HotkeyDown(t) => m.key_down(t),
-            Input::HotkeyUp(t) => {
-                let a = m.key_up(t);
-                if a == Action::None && m.mode() == Mode::Toggled {
-                    emit_state(app, true, "toggle");
+    let running = lock(&st.active).as_ref().map(|a| a.kind);
+    let (kind, action) = match input {
+        // One microphone: while one kind records, the other hotkey does nothing.
+        Input::HotkeyDown(k, _) | Input::HotkeyUp(k, _) if running.is_some_and(|r| r != k) => return,
+        Input::HotkeyDown(k, t) => (k, lock(machine(&st, k)).key_down(t)),
+        Input::HotkeyUp(k, t) => {
+            let mut m = lock(machine(&st, k));
+            let a = m.key_up(t);
+            if a == Action::None && m.mode() == Mode::Toggled {
+                emit_state(app, true, k, "toggle");
+            }
+            (k, a)
+        }
+        Input::Toggle => {
+            // Tray / UI button: starts a memo, or stops whatever is recording.
+            let k = running.unwrap_or(Kind::Memo);
+            let mut m = lock(machine(&st, k));
+            (k, if m.is_recording() { m.force_stop() } else { m.force_start() })
+        }
+        Input::Cancel | Input::RecorderFailed => {
+            let Some(k) = running else { return };
+            if lock(machine(&st, k)).force_stop() == Action::StopRecording {
+                let cancel = matches!(input, Input::Cancel);
+                if !cancel {
+                    notice(app, "The microphone stopped working, so the recording was saved early.");
                 }
-                a
+                stop(app, cancel);
             }
-            Input::Toggle => {
-                if m.is_recording() { m.force_stop() } else { m.force_start() }
-            }
-            Input::Cancel | Input::RecorderFailed => {
-                let a = m.force_stop();
-                if a == Action::StopRecording {
-                    drop(m);
-                    let cancel = matches!(input, Input::Cancel);
-                    if !cancel {
-                        notice(app, "The microphone stopped working, so the recording was saved early.");
-                    }
-                    stop(app, cancel);
-                    return;
-                }
-                a
-            }
+            return;
         }
     };
     let toggled = matches!(input, Input::Toggle);
     match action {
         Action::StartRecording => {
-            if let Err(e) = start(app, if toggled { "toggle" } else { "hold" }) {
+            if let Err(e) = start(app, kind, if toggled { "toggle" } else { "hold" }) {
                 log::error!("could not start recording: {e:#}");
-                lock(&st.machine).force_stop();
+                lock(machine(&st, kind)).force_stop();
                 notice(app, &format!("Could not start recording: {e:#}"));
             }
         }
@@ -88,18 +107,29 @@ fn handle(app: &AppHandle, input: Input) {
     }
 }
 
-fn start(app: &AppHandle, mode: &'static str) -> anyhow::Result<()> {
+fn start(app: &AppHandle, kind: Kind, mode: &'static str) -> anyhow::Result<()> {
     let st = app.state::<AppState>();
     let started_at = now_ms();
     let id = ulid::Ulid::new().to_string();
-    let (y, m) = year_month(started_at);
-    let rel = format!("audio/{y:04}/{m:02}/{id}.wav");
-    let abs = st.paths.resolve(&rel);
-    std::fs::create_dir_all(abs.parent().expect("audio dir"))?;
     let ctx = lock(&st.settings).capture_context.then(crate::context::foreground);
-
-    // The row exists before the first audio byte, so a crash can never lose the memo.
-    lock(&st.store).create_memo(&id, started_at, &rel, ctx.as_ref())?;
+    let abs = match kind {
+        Kind::Memo => {
+            let (y, m) = year_month(started_at);
+            let rel = format!("audio/{y:04}/{m:02}/{id}.wav");
+            let abs = st.paths.resolve(&rel);
+            std::fs::create_dir_all(abs.parent().expect("audio dir"))?;
+            // The row exists before the first audio byte, so a crash can never lose the memo.
+            lock(&st.store).create_memo(&id, started_at, &rel, ctx.as_ref())?;
+            abs
+        }
+        Kind::Dictation => {
+            // Load the speech model while the user talks, so the text comes back sooner.
+            st.warm_up.store(true, Ordering::SeqCst);
+            st.wake_worker();
+            std::fs::create_dir_all(&st.paths.dictation)?;
+            st.paths.dictation.join(format!("{id}.wav"))
+        }
+    };
     // Chime first, so the microphone hears as little of it as possible.
     if lock(&st.settings).chime {
         crate::sound::play_start();
@@ -114,7 +144,9 @@ fn start(app: &AppHandle, mode: &'static str) -> anyhow::Result<()> {
     let recorder = match Recorder::start(Some(abs.clone()), mic, st.level.clone(), st.recorder_failed.clone()) {
         Ok(r) => r,
         Err(e) => {
-            let _ = lock(&st.store).discard(&id);
+            if kind == Kind::Memo {
+                let _ = lock(&st.store).discard(&id);
+            }
             // A timed-out recorder thread may still create the file a moment later.
             std::thread::spawn(move || {
                 for _ in 0..10 {
@@ -125,7 +157,7 @@ fn start(app: &AppHandle, mode: &'static str) -> anyhow::Result<()> {
             return Err(e);
         }
     };
-    *lock(&st.active) = Some(Active { id: id.clone(), abs_path: abs, recorder });
+    *lock(&st.active) = Some(Active { kind, id: id.clone(), started_at, ctx, abs_path: abs, recorder });
     st.recording.store(true, Ordering::SeqCst);
     st.overlay_gen.fetch_add(1, Ordering::SeqCst);
 
@@ -134,9 +166,9 @@ fn start(app: &AppHandle, mode: &'static str) -> anyhow::Result<()> {
     }
     show_overlay(app);
     tray::set(app, TrayState::Recording);
-    emit_state_at(app, true, mode, Some(started_at));
+    emit_state_at(app, true, kind, mode, Some(started_at));
     spawn_level_pump(app.clone());
-    log::info!("recording {id} started ({mode})");
+    log::info!("{} {id} started ({mode})", kind_str(kind));
     Ok(())
 }
 
@@ -145,26 +177,12 @@ fn stop(app: &AppHandle, cancel: bool) {
     let Some(active) = lock(&st.active).take() else { return };
     st.recording.store(false, Ordering::SeqCst);
     let _ = app.global_shortcut().unregister(ESC);
-    let _ = app.emit(
-        "recorder",
-        RecorderEvent {
-            recording: false,
-            mode: "hold",
-            started_at: None,
-            outcome: Some(if cancel { "cancelled" } else { "saved" }),
-        },
-    );
-    // Let the overlay play its short closing animation, unless a new recording started meanwhile.
-    let generation = st.overlay_gen.fetch_add(1, Ordering::SeqCst) + 1;
-    let handle = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(OVERLAY_CLOSE_MS));
-        let st = handle.state::<AppState>();
-        // A recording started or stopped since: that one owns the overlay now.
-        if st.overlay_gen.load(Ordering::SeqCst) == generation && !st.recording.load(Ordering::SeqCst) {
-            hide_overlay(&handle);
-        }
-    });
+    if active.kind == Kind::Dictation {
+        stop_dictation(app, active, cancel);
+        return;
+    }
+    emit_outcome(app, Kind::Memo, if cancel { "cancelled" } else { "saved" });
+    hide_overlay_after(app, OVERLAY_CLOSE_MS);
 
     let result = active.recorder.stop();
     if !cancel && lock(&st.settings).chime {
@@ -214,12 +232,91 @@ fn stop(app: &AppHandle, cancel: bool) {
     st.wake_worker();
 }
 
-fn emit_state(app: &AppHandle, recording: bool, mode: &'static str) {
-    emit_state_at(app, recording, mode, None);
+/// Ends a dictation recording: hands the clip to the worker, which types it and then closes
+/// the overlay (see `dictation_done`).
+fn stop_dictation(app: &AppHandle, active: Active, cancel: bool) {
+    let st = app.state::<AppState>();
+    let stopped = std::time::Instant::now();
+    let result = active.recorder.stop();
+    if !cancel && lock(&st.settings).chime {
+        crate::sound::play_stop();
+    }
+    let ms = match result {
+        Ok(ms) => Some(ms),
+        Err(e) => {
+            log::error!("dictation recorder failed: {e:#}");
+            mnemo_core::wav::repair(&active.abs_path).ok()
+        }
+    };
+    match ms {
+        Some(ms) if !cancel && ms >= MIN_RECORDING_MS => {
+            emit_outcome(app, Kind::Dictation, "writing");
+            lock(&st.dictations).push_back(Dictation {
+                id: active.id,
+                abs_path: active.abs_path,
+                started_at: active.started_at,
+                duration_ms: ms,
+                ctx: active.ctx,
+                stopped,
+            });
+            // A memo being transcribed right now steps aside (it goes back in the queue).
+            if lock(&st.transcribing).is_some() {
+                st.abort_memo.store(true, Ordering::SeqCst);
+            }
+            st.wake_worker();
+        }
+        _ => {
+            log::info!("dictation {} {}", active.id, if cancel { "cancelled" } else { "too short, dropped" });
+            let _ = std::fs::remove_file(&active.abs_path);
+            emit_outcome(app, Kind::Dictation, "cancelled");
+            hide_overlay_after(app, OVERLAY_CLOSE_MS);
+        }
+    }
 }
 
-fn emit_state_at(app: &AppHandle, recording: bool, mode: &'static str, started_at: Option<i64>) {
-    let _ = app.emit("recorder", RecorderEvent { recording, mode, started_at, outcome: None });
+/// Worker: a dictation finished. `message` is shown on the pill for a moment (an error, or
+/// "Didn't catch that"); without one the pill closes right away.
+pub fn dictation_done(app: &AppHandle, message: Option<&str>) {
+    #[derive(Clone, Serialize)]
+    struct Done<'a> {
+        message: Option<&'a str>,
+    }
+    // A new recording owns the overlay now: don't put an old result on its pill.
+    if app.state::<AppState>().recording.load(Ordering::SeqCst) {
+        return;
+    }
+    let _ = app.emit_to("overlay", "dictation", Done { message });
+    hide_overlay_after(app, if message.is_some() { 3500 } else { 0 });
+}
+
+fn emit_outcome(app: &AppHandle, kind: Kind, outcome: &'static str) {
+    let _ = app.emit(
+        "recorder",
+        RecorderEvent { recording: false, kind: kind_str(kind), mode: "hold", started_at: None, outcome: Some(outcome) },
+    );
+}
+
+/// Hides the overlay after `ms`, unless a recording started or stopped meanwhile (that one owns
+/// the overlay now).
+fn hide_overlay_after(app: &AppHandle, ms: u64) {
+    let st = app.state::<AppState>();
+    let generation = st.overlay_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(ms));
+        let st = handle.state::<AppState>();
+        if st.overlay_gen.load(Ordering::SeqCst) == generation && !st.recording.load(Ordering::SeqCst) {
+            hide_overlay(&handle);
+        }
+    });
+}
+
+fn emit_state(app: &AppHandle, recording: bool, kind: Kind, mode: &'static str) {
+    emit_state_at(app, recording, kind, mode, None);
+}
+
+fn emit_state_at(app: &AppHandle, recording: bool, kind: Kind, mode: &'static str, started_at: Option<i64>) {
+    let _ = app.emit("recorder", RecorderEvent { recording, kind: kind_str(kind), mode, started_at, outcome: None });
 }
 
 pub fn notice(app: &AppHandle, msg: &str) {
@@ -279,32 +376,38 @@ fn parse_binding(s: &str) -> anyhow::Result<Binding> {
     s.parse::<Shortcut>().map(Binding::Key).map_err(|e| anyhow::anyhow!("'{s}' is not a valid shortcut: {e}"))
 }
 
-fn activate(app: &AppHandle, b: &Binding) -> anyhow::Result<()> {
+fn activate(app: &AppHandle, kind: Kind, b: &Binding) -> anyhow::Result<()> {
     match b {
         Binding::Key(k) => app
             .global_shortcut()
             .register(*k)
             .map_err(|e| anyhow::anyhow!("could not register this shortcut (another app may be using it): {e}")),
-        Binding::Mouse(m) => crate::mouse_hook::set(app, Some(*m)),
+        Binding::Mouse(m) => crate::mouse_hook::set(app, kind, Some(*m)),
     }
 }
 
-fn deactivate(app: &AppHandle, b: &Binding) {
+fn deactivate(app: &AppHandle, kind: Kind, b: &Binding) {
     match b {
         Binding::Key(k) => {
             let _ = app.global_shortcut().unregister(*k);
         }
         Binding::Mouse(_) => {
-            let _ = crate::mouse_hook::set(app, None);
+            let _ = crate::mouse_hook::set(app, kind, None);
         }
     }
 }
 
-/// (Re)register the record hotkey: a keyboard shortcut or a mouse button. On failure the
-/// previous hotkey stays active.
-pub fn register_hotkey(app: &AppHandle, new: &str, old: Option<&str>) -> anyhow::Result<()> {
-    let nb = parse_binding(new)?;
+/// (Re)register the memo or dictation hotkey: a keyboard shortcut or a mouse button. An empty
+/// `new` turns it off. On failure the previous hotkey stays active.
+pub fn register_hotkey(app: &AppHandle, kind: Kind, new: &str, old: Option<&str>) -> anyhow::Result<()> {
     let ob = old.and_then(|o| parse_binding(o).ok());
+    if new.trim().is_empty() {
+        if let Some(o) = &ob {
+            deactivate(app, kind, o);
+        }
+        return Ok(());
+    }
+    let nb = parse_binding(new)?;
     let same = match (&nb, &ob) {
         (Binding::Key(a), Some(Binding::Key(b))) => a == b,
         (Binding::Mouse(a), Some(Binding::Mouse(b))) => a == b,
@@ -314,27 +417,30 @@ pub fn register_hotkey(app: &AppHandle, new: &str, old: Option<&str>) -> anyhow:
         return Ok(());
     }
     if let Some(o) = &ob {
-        deactivate(app, o);
+        deactivate(app, kind, o);
     }
-    if let Err(e) = activate(app, &nb) {
+    if let Err(e) = activate(app, kind, &nb) {
         if let Some(o) = &ob {
-            let _ = activate(app, o);
+            let _ = activate(app, kind, o);
         }
         return Err(e.context(format!("could not use '{new}'")));
     }
     Ok(())
 }
 
-/// Single handler for every global shortcut: Esc cancels, anything else is the record key.
+/// Single handler for every global shortcut: Esc cancels, the dictation key dictates, anything
+/// else is the memo key.
 pub fn on_shortcut(app: &AppHandle, shortcut: &Shortcut, state: ShortcutState) {
     let st = app.state::<AppState>();
     let is_esc = ESC.parse::<Shortcut>().map(|e| &e == shortcut).unwrap_or(false);
     let now = std::time::Instant::now();
+    let dictation = lock(&st.settings).dictation_hotkey.parse::<Shortcut>().ok();
+    let kind = if dictation.as_ref() == Some(shortcut) { Kind::Dictation } else { Kind::Memo };
     match (is_esc, state) {
         (true, ShortcutState::Pressed) => st.send(Input::Cancel),
         (true, ShortcutState::Released) => {}
-        (false, ShortcutState::Pressed) => st.send(Input::HotkeyDown(now)),
-        (false, ShortcutState::Released) => st.send(Input::HotkeyUp(now)),
+        (false, ShortcutState::Pressed) => st.send(Input::HotkeyDown(kind, now)),
+        (false, ShortcutState::Released) => st.send(Input::HotkeyUp(kind, now)),
     }
 }
 
@@ -368,6 +474,34 @@ pub fn recover(st: &AppState) {
             }
         }
         Err(e) => log::error!("recovery failed: {e}"),
+    }
+    // Dictations interrupted by a crash or shutdown become normal queued memos.
+    if let Ok(entries) = std::fs::read_dir(&st.paths.dictation) {
+        for path in entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "wav")) {
+            let Some(id) = path.file_stem().and_then(|s| s.to_str()).map(str::to_string) else { continue };
+            if store.get(&id).ok().flatten().is_some() {
+                // Already saved as a memo; only the leftover copy remained.
+                let _ = std::fs::remove_file(&path);
+                continue;
+            }
+            let started_at = ulid::Ulid::from_string(&id).map(|u| u.timestamp_ms() as i64).unwrap_or_else(|_| now_ms());
+            match mnemo_core::wav::repair(&path) {
+                Ok(ms) if ms >= MIN_RECORDING_MS => {
+                    let (y, m) = year_month(started_at);
+                    let rel = format!("audio/{y:04}/{m:02}/{id}.wav");
+                    let dest = st.paths.resolve(&rel);
+                    let moved = dest.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::rename(&path, &dest));
+                    if moved.is_ok() && store.create_memo(&id, started_at, &rel, None).is_ok() {
+                        let _ = store.mark_recorded(&id, ms as i64);
+                        log::info!("recovered interrupted dictation {id} as a memo");
+                    }
+                }
+                Ok(_) => {
+                    let _ = std::fs::remove_file(&path);
+                }
+                Err(e) => log::warn!("could not recover dictation {id} yet: {e}"),
+            }
+        }
     }
     let cutoff = now_ms() - 30 * 86_400_000;
     if let Ok(paths) = store.purge_trash(cutoff) {

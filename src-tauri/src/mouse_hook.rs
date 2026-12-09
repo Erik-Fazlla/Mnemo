@@ -3,29 +3,38 @@
 //! passes every event straight through. The bound button's press and release are swallowed so
 //! the click does not also reach the app under the cursor (e.g. "back" in a browser).
 
-use crate::state::{AppState, Input};
+use crate::state::{AppState, Input, Kind};
 use mnemo_core::mouse::{MouseBinding, MouseButton};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::OnceLock;
 use tauri::{AppHandle, Manager};
 
-static BINDING: AtomicU32 = AtomicU32::new(0);
+/// Encoded bindings: [memo, dictation]; 0 = none.
+static BINDING: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 /// The bound button is down and its press was swallowed, so swallow its release too.
-static HELD: AtomicBool = AtomicBool::new(false);
+static HELD: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+const KINDS: [Kind; 2] = [Kind::Memo, Kind::Dictation];
+
+fn slot(kind: Kind) -> usize {
+    match kind {
+        Kind::Memo => 0,
+        Kind::Dictation => 1,
+    }
+}
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static INSTALLED: OnceLock<Result<(), String>> = OnceLock::new();
 
-/// Set or clear the mouse binding. Installs the hook on first use.
-pub fn set(app: &AppHandle, binding: Option<MouseBinding>) -> anyhow::Result<()> {
+/// Set or clear the mouse binding of the memo or dictation hotkey. Installs the hook on first use.
+pub fn set(app: &AppHandle, kind: Kind, binding: Option<MouseBinding>) -> anyhow::Result<()> {
     match binding {
         None => {
-            BINDING.store(0, Ordering::SeqCst);
+            BINDING[slot(kind)].store(0, Ordering::SeqCst);
             Ok(())
         }
         Some(b) => {
             let _ = APP.set(app.clone());
             INSTALLED.get_or_init(install).clone().map_err(|e| anyhow::anyhow!(e))?;
-            BINDING.store(b.encode(), Ordering::SeqCst);
+            BINDING[slot(kind)].store(b.encode(), Ordering::SeqCst);
             Ok(())
         }
     }
@@ -54,24 +63,25 @@ fn send(input: Input) {
 
 /// Decide what a button event means. Returns true when it is ours (swallow it).
 fn on_button(button: MouseButton, down: bool, mods: (bool, bool, bool, bool)) -> bool {
-    let Some(b) = MouseBinding::decode(BINDING.load(Ordering::Relaxed)) else { return false };
-    if b.button != button {
-        return false;
-    }
     let now = std::time::Instant::now();
-    if down {
-        if !b.modifiers_match(mods.0, mods.1, mods.2, mods.3) {
-            return false;
+    for (i, kind) in KINDS.iter().enumerate() {
+        let Some(b) = MouseBinding::decode(BINDING[i].load(Ordering::Relaxed)) else { continue };
+        if b.button != button {
+            continue;
         }
-        HELD.store(true, Ordering::SeqCst);
-        send(Input::HotkeyDown(now));
-        true
-    } else if HELD.swap(false, Ordering::SeqCst) {
-        send(Input::HotkeyUp(now));
-        true
-    } else {
-        false
+        if down {
+            if !b.modifiers_match(mods.0, mods.1, mods.2, mods.3) {
+                continue;
+            }
+            HELD[i].store(true, Ordering::SeqCst);
+            send(Input::HotkeyDown(*kind, now));
+            return true;
+        } else if HELD[i].swap(false, Ordering::SeqCst) {
+            send(Input::HotkeyUp(*kind, now));
+            return true;
+        }
     }
+    false
 }
 
 #[cfg(windows)]

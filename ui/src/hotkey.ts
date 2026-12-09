@@ -44,3 +44,13 @@ export function hotkeyLabel(h: string): string {
     .replace("Mouse4", "Mouse 4 (back button)")
     .replace("Mouse5", "Mouse 5 (forward button)");
 }
+
+/** Two hotkeys name the same keys ("ctrl+alt+space" = "Alt+Ctrl+Space"). Empty never matches. */
+export function sameHotkey(a: string, b: string): boolean {
+  const norm = (h: string) => {
+    const parts = h.split("+").map((p) => p.trim().toLowerCase()).filter(Boolean);
+    const key = parts.pop() ?? "";
+    return [...parts.sort(), key].join("+");
+  };
+  return !!a.trim() && norm(a) === norm(b);
+}

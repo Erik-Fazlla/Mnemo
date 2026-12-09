@@ -128,9 +128,30 @@ pub fn apply_corrections(text: &str, dict: &[Correction]) -> String {
     out
 }
 
+/// What a dictation types: the transcript, trimmed, with one trailing space so dictations in a
+/// row don't run together. None when nothing was said (Whisper's silence placeholders included).
+pub fn dictation_text(transcript: &str) -> Option<String> {
+    let t = transcript.trim();
+    let placeholder = t.starts_with('[') && t.ends_with(']') || t.starts_with('(') && t.ends_with(')');
+    if t.is_empty() || placeholder {
+        return None;
+    }
+    Some(format!("{t} "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dictation_text_trims_and_adds_one_space() {
+        assert_eq!(dictation_text("  Hello there. 
+"), Some("Hello there. ".to_string()));
+        assert_eq!(dictation_text("Γεια σου"), Some("Γεια σου ".to_string()));
+        assert_eq!(dictation_text("   "), None);
+        assert_eq!(dictation_text("[BLANK_AUDIO]"), None);
+        assert_eq!(dictation_text("(music)"), None);
+    }
 
     fn fix(text: &str, word: &str, heard: &[&str]) -> String {
         let h: Vec<String> = heard.iter().map(|s| s.to_string()).collect();

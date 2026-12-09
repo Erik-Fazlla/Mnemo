@@ -3,6 +3,9 @@
 //! - default: records ~4 s from the real microphone via the same path as the tray toggle
 //! - MNEMO_SELFTEST_WAV=<16 kHz mono PCM16 wav>: injects that file as a memo instead
 //!
+//! - MNEMO_SELFTEST_DICTATION=<16 kHz mono PCM16 wav>: instead, runs that file through the
+//!   dictation path, which types the text into whatever window has the focus
+//!
 //! - MNEMO_SELFTEST_UPDATE=1: instead, checks GitHub for a newer version and downloads it,
 //!   which verifies its signature (nothing is installed)
 //!
@@ -22,6 +25,8 @@ pub fn maybe_spawn(app: &AppHandle) {
     std::thread::spawn(move || {
         let result = if std::env::var_os("MNEMO_SELFTEST_UPDATE").is_some() {
             tauri::async_runtime::block_on(crate::updater::selftest(&app))
+        } else if let Some(wav) = std::env::var_os("MNEMO_SELFTEST_DICTATION") {
+            dictation(&app, std::path::Path::new(&wav))
         } else {
             run(&app)
         };
@@ -32,6 +37,47 @@ pub fn maybe_spawn(app: &AppHandle) {
         log::info!("selftest finished: {report}");
         app.exit(0);
     });
+}
+
+/// Feeds a recorded clip through the dictation path as if the dictation key had just been
+/// released, and waits until it has been typed.
+fn dictation(app: &AppHandle, wav: &std::path::Path) -> anyhow::Result<serde_json::Value> {
+    let st = app.state::<AppState>();
+    std::thread::sleep(Duration::from_secs(2));
+    // Time only the dictation: get the model in place first.
+    let info = {
+        let id = lock(&st.settings).model.clone();
+        crate::model::find(&id).unwrap_or(&crate::model::MODELS[0])
+    };
+    if !crate::model::is_installed(&st.paths.models, info) {
+        crate::commands::start_download(app, &st);
+        while !crate::model::is_installed(&st.paths.models, info) {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+    let id = ulid::Ulid::new().to_string();
+    std::fs::create_dir_all(&st.paths.dictation)?;
+    let abs = st.paths.dictation.join(format!("{id}.wav"));
+    std::fs::copy(wav, &abs)?;
+    let ms = mnemo_core::wav::repair(&abs)?;
+    let t = Instant::now();
+    lock(&st.dictations).push_back(crate::state::Dictation {
+        id: id.clone(),
+        abs_path: abs.clone(),
+        started_at: now_ms(),
+        duration_ms: ms,
+        ctx: None,
+        stopped: t,
+    });
+    st.wake_worker();
+    while (abs.exists() || !lock(&st.dictations).is_empty()) && t.elapsed() < Duration::from_secs(45 * 60) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let done_ms = t.elapsed().as_millis();
+    // Let the clipboard restore finish before the process exits.
+    std::thread::sleep(Duration::from_secs(1));
+    let saved = lock(&st.store).get(&id)?.map(|m| m.transcript);
+    Ok(json!({ "ok": !abs.exists(), "id": id, "audioMs": ms, "handledMs": done_ms, "savedAsMemo": saved }))
 }
 
 fn run(app: &AppHandle) -> anyhow::Result<serde_json::Value> {

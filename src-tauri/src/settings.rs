@@ -21,6 +21,11 @@ pub const LANGUAGES: [&str; 3] = ["auto", "el", "en"];
 pub struct Settings {
     /// Global hotkey, Tauri accelerator syntax, e.g. "Ctrl+Alt+Space".
     pub hotkey: String,
+    /// Second global hotkey: types what you say into the app that has the cursor.
+    /// Empty = off. Never the same as `hotkey`.
+    pub dictation_hotkey: String,
+    /// Also keep each dictation as a memo in the library.
+    pub dictation_save: bool,
     /// "auto", "el" or "en".
     pub language: String,
     /// Save the foreground app/window title with each memo.
@@ -54,6 +59,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             hotkey: "Ctrl+Alt+Space".into(),
+            dictation_hotkey: "Ctrl+Shift+Space".into(),
+            dictation_save: false,
             language: "auto".into(),
             capture_context: true,
             model: crate::model::DEFAULT_MODEL.into(),
@@ -69,6 +76,21 @@ impl Default for Settings {
             compress_audio: true,
         }
     }
+}
+
+/// Dictation hotkey used when the default one is already the record hotkey.
+pub const DICTATION_SPARE: &str = "Ctrl+Alt+D";
+
+/// Two hotkey strings name the same keys ("ctrl+alt+space" = "Alt+Ctrl+Space").
+pub fn same_hotkey(a: &str, b: &str) -> bool {
+    let norm = |s: &str| {
+        let mut parts: Vec<String> = s.split('+').map(|p| p.trim().to_lowercase()).filter(|p| !p.is_empty()).collect();
+        let key = parts.pop();
+        parts.sort();
+        parts.extend(key);
+        parts
+    };
+    !a.trim().is_empty() && norm(a) == norm(b)
 }
 
 impl Settings {
@@ -97,6 +119,12 @@ impl Settings {
         }
         if self.hotkey.trim().is_empty() {
             self.hotkey = d.hotkey;
+        }
+        self.dictation_hotkey = self.dictation_hotkey.trim().to_string();
+        if same_hotkey(&self.dictation_hotkey, &self.hotkey) {
+            // Usually the memo key fell back to the dictation default: use the spare default.
+            self.dictation_hotkey =
+                if same_hotkey(DICTATION_SPARE, &self.hotkey) { String::new() } else { DICTATION_SPARE.into() };
         }
         if !self.vocabulary.trim().is_empty() && self.dictionary.is_empty() {
             self.dictionary = self
@@ -183,6 +211,26 @@ mod tests {
         let text = std::fs::read_to_string(&p).unwrap();
         assert!(!text.contains("vocabulary"), "{text}");
         assert_eq!(Settings::load(&p), s);
+    }
+
+    #[test]
+    fn dictation_hotkey_defaults_on_and_never_clashes() {
+        let d = Settings::default();
+        assert_eq!(d.dictation_hotkey, "Ctrl+Shift+Space");
+        assert!(!d.dictation_save);
+        let s = Settings { dictation_hotkey: "alt+ctrl+space".into(), ..Default::default() }.sanitized();
+        assert_eq!(s.dictation_hotkey, DICTATION_SPARE, "same keys as the memo hotkey: use the spare key");
+        let s = Settings { dictation_hotkey: " Ctrl+Alt+D ".into(), ..Default::default() }.sanitized();
+        assert_eq!(s.dictation_hotkey, "Ctrl+Alt+D");
+        let s = Settings { hotkey: "Ctrl+Shift+Space".into(), ..Default::default() }.sanitized();
+        assert_eq!(s.dictation_hotkey, DICTATION_SPARE);
+        let s = Settings { hotkey: "Ctrl+Alt+D".into(), dictation_hotkey: "alt+ctrl+d".into(), ..Default::default() }.sanitized();
+        assert_eq!(s.dictation_hotkey, "");
+        let s = Settings { dictation_hotkey: "".into(), ..Default::default() }.sanitized();
+        assert_eq!(s.dictation_hotkey, "", "turned off stays off");
+        assert!(same_hotkey("Ctrl+Shift+Space", "shift+ctrl+Space"));
+        assert!(!same_hotkey("Ctrl+Shift+Space", "Ctrl+Space"));
+        assert!(!same_hotkey("", ""));
     }
 
     #[test]

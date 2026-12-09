@@ -39,6 +39,10 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Threading",
     "Win32_System_LibraryLoader",
     "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
 ] }
 tauri-plugin-updater = "2"
 tauri-plugin-notification = "2"

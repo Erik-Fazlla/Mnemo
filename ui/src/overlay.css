@@ -109,6 +109,53 @@ body.overlay-body,
   transition-delay: 70ms;
 }
 
+/* Dictation: a violet dot instead of the red one, so it's clear the words go into the app. */
+.pill.dictation .rec-dot {
+  background: #a397ff;
+  animation-name: pulse-violet;
+}
+@keyframes pulse-violet {
+  0% {
+    box-shadow: 0 0 0 0 rgba(163, 151, 255, 0.55);
+  }
+  80%,
+  100% {
+    box-shadow: 0 0 0 8px rgba(163, 151, 255, 0);
+  }
+}
+/* Transcribing and typing: the waveform settles, the dot keeps breathing. */
+.pill.writing .wave i {
+  height: 3px !important;
+  opacity: 0.5;
+}
+.pill.writing .hint {
+  color: #c9c2ff;
+}
+.pill.done {
+  opacity: 0;
+  transform: translateY(6px) scale(0.97);
+}
+.pill.notice {
+  border-color: rgba(240, 180, 90, 0.45);
+  height: auto;
+  min-height: 52px;
+  padding: 8px 18px;
+}
+.pill.notice .rec-dot {
+  background: #f0b45a;
+  animation: none;
+}
+.message {
+  flex: 1;
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: #f6dcae;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
 @keyframes pillin {
   from {
     opacity: 0;

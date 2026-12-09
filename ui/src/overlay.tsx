@@ -23,18 +23,27 @@ function Overlay() {
   const [now, setNow] = useState(Date.now());
   const [levels, setLevels] = useState<number[]>(Array(BARS).fill(0));
   const [quietSince, setQuietSince] = useState<number | null>(null);
-  const [outcome, setOutcome] = useState<"saved" | "cancelled" | null>(null);
+  const [outcome, setOutcome] = useState<RecorderEvent["outcome"] | "done" | null>(null);
+  const [endedAt, setEndedAt] = useState<number | null>(null);
+  /** A dictation's result message ("Didn't catch that", an error). */
+  const [message, setMessage] = useState<string | null>(null);
 
   useEffect(() => {
     const subs = [
       listen<RecorderEvent>("recorder", (e) => {
         setRec((prev) => ({ ...prev, ...e.payload }));
         setOutcome(e.payload.outcome ?? null);
+        setEndedAt(e.payload.outcome ? Date.now() : null);
         if (e.payload.startedAt) {
           setStartedAt(e.payload.startedAt);
           setLevels(Array(BARS).fill(0));
           setQuietSince(Date.now());
+          setMessage(null);
         }
+      }),
+      listen<{ message: string | null }>("dictation", (e) => {
+        setMessage(e.payload.message);
+        setOutcome(e.payload.message ? "writing" : "done");
       }),
       listen<number>("level", (e) => {
         // Speech RMS is small; scale up and compress for a lively waveform.
@@ -50,20 +59,37 @@ function Overlay() {
     };
   }, []);
 
+  const dictation = rec.kind === "dictation";
   const quiet = !outcome && quietSince !== null && now - quietSince > QUIET_MS;
   const energy = levels.slice(-6).reduce((a, b) => a + b, 0) / (6 * 255);
-  const hint = quiet ? "Can't hear you" : rec.mode === "toggle" ? "Tap to save · Esc cancels" : "Release to save";
+  const verb = dictation ? "type" : "save";
+  const hint = quiet ? "Can't hear you" : rec.mode === "toggle" ? `Tap to ${verb} · Esc cancels` : `Release to ${verb}`;
+  const label =
+    outcome === "saved" ? "Saved" : outcome === "cancelled" ? "Cancelled" : outcome === "writing" || outcome === "done" ? "Writing…" : hint;
+
+  if (message) {
+    return (
+      <div className="stage">
+        <div className="pill dictation notice" role="status">
+          <span className="rec-dot" />
+          <span className="message" title={message}>
+            {message}
+          </span>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="stage">
       <div
-        className={`pill ${outcome ?? ""} ${quiet ? "quiet" : ""}`}
+        className={`pill ${outcome ?? ""} ${quiet ? "quiet" : ""} ${dictation ? "dictation" : ""}`}
         style={{ ["--energy" as string]: outcome ? "0" : energy.toFixed(2) }}
       >
         <span className="rec-dot">{outcome === "saved" && <IconCheck size={10} stroke={3.5} />}</span>
-        <span className="timer num">{duration(Math.max(0, now - startedAt))}</span>
+        <span className="timer num">{duration(Math.max(0, (endedAt ?? now) - startedAt))}</span>
         <Waveform peaks={levels} bars={BARS} height={22} tone={quiet ? "amber" : "accent"} className="live" />
-        <span className="hint">{outcome === "saved" ? "Saved" : outcome === "cancelled" ? "Cancelled" : hint}</span>
+        <span className="hint">{label}</span>
       </div>
     </div>
   );

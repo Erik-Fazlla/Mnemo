@@ -291,6 +291,7 @@ pub struct Status_ {
     pub queue: i64,
     pub model: ModelStatus,
     pub hotkey: String,
+    pub dictation_hotkey: String,
     pub data_dir: String,
 }
 
@@ -310,6 +311,7 @@ pub fn get_status(st: State<AppState>) -> CmdResult<Status_> {
             gpu: cfg!(feature = "cuda"),
         },
         hotkey: settings.hotkey,
+        dictation_hotkey: settings.dictation_hotkey,
         data_dir: st.paths.data.to_string_lossy().into_owned(),
     })
 }
@@ -321,10 +323,25 @@ pub fn get_settings(st: State<AppState>) -> Settings {
 
 #[tauri::command]
 pub fn save_settings(app: AppHandle, st: State<AppState>, settings: Settings) -> CmdResult<Settings> {
+    if crate::settings::same_hotkey(&settings.dictation_hotkey, &settings.hotkey) {
+        return Err("The dictation hotkey must be different from the record hotkey.".into());
+    }
     let new = settings.sanitized();
     let old = lock(&st.settings).clone();
-    if new.hotkey != old.hotkey {
-        crate::controller::register_hotkey(&app, &new.hotkey, Some(&old.hotkey)).map_err(|e| format!("{e:#}"))?;
+    if new.hotkey != old.hotkey || new.dictation_hotkey != old.dictation_hotkey {
+        use crate::controller::register_hotkey;
+        use crate::state::Kind;
+        // Dictation off first, so the two keys can also be swapped.
+        let _ = register_hotkey(&app, Kind::Dictation, "", Some(&old.dictation_hotkey));
+        if let Err(e) = register_hotkey(&app, Kind::Memo, &new.hotkey, Some(&old.hotkey)) {
+            let _ = register_hotkey(&app, Kind::Dictation, &old.dictation_hotkey, None);
+            return Err(format!("{e:#}"));
+        }
+        if let Err(e) = register_hotkey(&app, Kind::Dictation, &new.dictation_hotkey, None) {
+            let _ = register_hotkey(&app, Kind::Memo, &old.hotkey, Some(&new.hotkey));
+            let _ = register_hotkey(&app, Kind::Dictation, &old.dictation_hotkey, None);
+            return Err(format!("Dictation hotkey: {e:#}"));
+        }
     }
     new.save(&st.paths.settings).map_err(err)?;
     *lock(&st.settings) = new.clone();

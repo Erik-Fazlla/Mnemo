@@ -2,6 +2,7 @@ use crate::recorder::Recorder;
 use crate::settings::Settings;
 use mnemo_core::hotkey::HotkeyMachine;
 use mnemo_core::store::Store;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use std::sync::mpsc::Sender;
@@ -12,6 +13,8 @@ use std::time::Instant;
 pub struct Paths {
     pub data: PathBuf,
     pub audio: PathBuf,
+    /// Dictation clips while they are being transcribed.
+    pub dictation: PathBuf,
     pub models: PathBuf,
     pub db: PathBuf,
     pub settings: PathBuf,
@@ -22,6 +25,7 @@ impl Paths {
     pub fn new(data: PathBuf) -> Self {
         Self {
             audio: data.join("audio"),
+            dictation: data.join("dictation"),
             models: data.join("models"),
             db: data.join("mnemo.db"),
             settings: data.join("settings.json"),
@@ -37,11 +41,20 @@ impl Paths {
     }
 }
 
+/// Which hotkey a recording belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Saved as a memo in the library.
+    Memo,
+    /// Typed into the app that has the cursor.
+    Dictation,
+}
+
 /// Events the controller thread processes in order.
 #[derive(Debug, Clone, Copy)]
 pub enum Input {
-    HotkeyDown(Instant),
-    HotkeyUp(Instant),
+    HotkeyDown(Kind, Instant),
+    HotkeyUp(Kind, Instant),
     /// Tray / UI button.
     Toggle,
     /// Esc while recording.
@@ -51,7 +64,11 @@ pub enum Input {
 }
 
 pub struct Active {
+    pub kind: Kind,
     pub id: String,
+    pub started_at: i64,
+    /// App and window when recording started (dictations keep it for "also save to library").
+    pub ctx: Option<mnemo_core::store::Context>,
     pub abs_path: PathBuf,
     pub recorder: Recorder,
 }
@@ -61,6 +78,8 @@ pub struct AppState {
     pub store: Mutex<Store>,
     pub settings: Mutex<Settings>,
     pub machine: Mutex<HotkeyMachine>,
+    /// Hold/tap state of the dictation hotkey.
+    pub dict_machine: Mutex<HotkeyMachine>,
     pub active: Mutex<Option<Active>>,
     pub level: Arc<AtomicU32>,
     pub recording: Arc<AtomicBool>,
@@ -76,6 +95,24 @@ pub struct AppState {
     pub export_lock: Mutex<()>,
     /// Bumped on every recording start and stop; a delayed overlay hide only runs if it is unchanged.
     pub overlay_gen: AtomicU64,
+    /// Finished dictations waiting for the worker; served before the memo queue.
+    pub dictations: Mutex<VecDeque<Dictation>>,
+    /// Ask the worker to load the speech model now (a dictation has started).
+    pub warm_up: AtomicBool,
+    /// Set to abort the memo the worker is transcribing, so a dictation can go first.
+    pub abort_memo: Arc<AtomicBool>,
+}
+
+/// A finished dictation recording.
+#[derive(Debug, Clone)]
+pub struct Dictation {
+    pub id: String,
+    pub abs_path: PathBuf,
+    pub started_at: i64,
+    pub duration_ms: u64,
+    pub ctx: Option<mnemo_core::store::Context>,
+    /// When the key was released, for the latency log.
+    pub stopped: Instant,
 }
 
 /// Lock that survives a panic in another thread instead of poisoning the whole app.
@@ -84,6 +121,32 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl AppState {
+    /// Everything a fresh app state needs besides its paths, store and settings.
+    pub fn new(paths: Paths, store: Store, settings: Settings) -> Self {
+        Self {
+            paths,
+            store: Mutex::new(store),
+            settings: Mutex::new(settings),
+            machine: Mutex::new(HotkeyMachine::default()),
+            dict_machine: Mutex::new(HotkeyMachine::default()),
+            active: Mutex::new(None),
+            level: Arc::new(AtomicU32::new(0)),
+            recording: Arc::new(AtomicBool::new(false)),
+            recorder_failed: Arc::new(AtomicBool::new(false)),
+            transcribing: Mutex::new(None),
+            downloading: AtomicBool::new(false),
+            controller: Mutex::new(None),
+            worker: Mutex::new(None),
+            mic_test: Mutex::new(None),
+            mic_test_level: Arc::new(AtomicU32::new(0)),
+            export_lock: Mutex::new(()),
+            overlay_gen: AtomicU64::new(0),
+            dictations: Mutex::new(VecDeque::new()),
+            warm_up: AtomicBool::new(false),
+            abort_memo: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
     pub fn send(&self, input: Input) {
         if let Some(tx) = lock(&self.controller).as_ref() {
             let _ = tx.send(input);

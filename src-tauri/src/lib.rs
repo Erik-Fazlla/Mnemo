@@ -7,6 +7,7 @@ mod controller;
 mod exporter;
 mod model;
 mod mouse_hook;
+mod paste;
 mod recorder;
 mod reminders;
 mod selftest;
@@ -19,12 +20,9 @@ mod tray;
 mod updater;
 mod worker;
 
-use mnemo_core::hotkey::HotkeyMachine;
 use mnemo_core::store::Store;
 use settings::Settings;
-use state::{AppState, Paths};
-use std::sync::atomic::{AtomicBool, AtomicU32};
-use std::sync::{Arc, Mutex};
+use state::{AppState, Kind, Paths};
 use tauri::{AppHandle, Manager, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 
@@ -53,12 +51,33 @@ fn init_logging(paths: &Paths) {
 /// Hotkeys tried, in order, while the user is still on the default and it is taken by another app.
 const FALLBACK_HOTKEYS: [&str; 4] = ["Ctrl+Shift+Space", "Ctrl+Alt+M", "Ctrl+Alt+N", "Ctrl+Shift+F12"];
 
-fn register_startup_hotkey(app: &AppHandle, hotkey: &str) {
-    let Err(e) = controller::register_hotkey(app, hotkey, None) else { return };
+fn register_startup_hotkeys(app: &AppHandle) {
+    let (hotkey, dictation) = {
+        let st = app.state::<AppState>();
+        let s = state::lock(&st.settings);
+        (s.hotkey.clone(), s.dictation_hotkey.clone())
+    };
+    register_startup_hotkey(app, &hotkey, &dictation);
+    if dictation.is_empty() {
+        return;
+    }
+    // The memo hotkey may have just fallen back to the dictation key.
+    let memo_now = state::lock(&app.state::<AppState>().settings).hotkey.clone();
+    if settings::same_hotkey(&dictation, &memo_now) {
+        return;
+    }
+    if let Err(e) = controller::register_hotkey(app, Kind::Dictation, &dictation, None) {
+        log::warn!("dictation hotkey: {e:#}");
+        controller::notice(app, &format!("{dictation} is used by another app, so dictation is off. Pick another dictation hotkey in Settings."));
+    }
+}
+
+fn register_startup_hotkey(app: &AppHandle, hotkey: &str, dictation: &str) {
+    let Err(e) = controller::register_hotkey(app, Kind::Memo, hotkey, None) else { return };
     log::warn!("{e:#}");
     if hotkey == Settings::default().hotkey {
-        for alt in FALLBACK_HOTKEYS {
-            if controller::register_hotkey(app, alt, None).is_ok() {
+        for alt in FALLBACK_HOTKEYS.into_iter().filter(|a| !settings::same_hotkey(a, dictation)) {
+            if controller::register_hotkey(app, Kind::Memo, alt, None).is_ok() {
                 let st = app.state::<AppState>();
                 let mut s = state::lock(&st.settings);
                 s.hotkey = alt.to_string();
@@ -94,26 +113,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let store = Store::open(&paths.db)?;
     let settings = Settings::load(&paths.settings);
     let _ = settings.save(&paths.settings);
-    let hotkey = settings.hotkey.clone();
 
-    app.manage(AppState {
-        paths,
-        store: Mutex::new(store),
-        settings: Mutex::new(settings),
-        machine: Mutex::new(HotkeyMachine::default()),
-        active: Mutex::new(None),
-        level: Arc::new(AtomicU32::new(0)),
-        recording: Arc::new(AtomicBool::new(false)),
-        recorder_failed: Arc::new(AtomicBool::new(false)),
-        transcribing: Mutex::new(None),
-        downloading: AtomicBool::new(false),
-        controller: Mutex::new(None),
-        worker: Mutex::new(None),
-        mic_test: Mutex::new(None),
-        mic_test_level: Default::default(),
-        export_lock: Mutex::new(()),
-        overlay_gen: std::sync::atomic::AtomicU64::new(0),
-    });
+    app.manage(AppState::new(paths, store, settings));
 
     let handle = app.handle().clone();
     controller::recover(&handle.state::<AppState>());
@@ -121,7 +122,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     controller::spawn(handle.clone());
     worker::spawn(handle.clone());
 
-    register_startup_hotkey(&handle, &hotkey);
+    register_startup_hotkeys(&handle);
 
     let st = handle.state::<AppState>();
     let model_ready = {

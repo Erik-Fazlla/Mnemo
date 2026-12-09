@@ -237,10 +237,7 @@ mod tests {
     use super::*;
     use crate::settings::Settings;
     use crate::state::Paths;
-    use mnemo_core::hotkey::HotkeyMachine;
     use mnemo_core::store::Store;
-    use std::sync::atomic::{AtomicBool, AtomicU32};
-    use std::sync::{Arc, Mutex};
 
     fn state(data: &Path, folder: &Path, copy_audio: bool) -> AppState {
         let settings = Settings {
@@ -248,24 +245,7 @@ mod tests {
             export_audio: copy_audio,
             ..Default::default()
         };
-        AppState {
-            paths: Paths::new(data.to_path_buf()),
-            store: Mutex::new(Store::open_in_memory().unwrap()),
-            settings: Mutex::new(settings),
-            machine: Mutex::new(HotkeyMachine::default()),
-            active: Mutex::new(None),
-            level: Arc::new(AtomicU32::new(0)),
-            recording: Arc::new(AtomicBool::new(false)),
-            recorder_failed: Arc::new(AtomicBool::new(false)),
-            transcribing: Mutex::new(None),
-            downloading: AtomicBool::new(false),
-            controller: Mutex::new(None),
-            worker: Mutex::new(None),
-            mic_test: Mutex::new(None),
-            mic_test_level: Default::default(),
-            export_lock: Mutex::new(()),
-            overlay_gen: std::sync::atomic::AtomicU64::new(0),
-        }
+        AppState::new(Paths::new(data.to_path_buf()), Store::open_in_memory().unwrap(), settings)
     }
 
     fn done(st: &AppState, id: &str, text: &str) {

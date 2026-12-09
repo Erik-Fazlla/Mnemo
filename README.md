@@ -16,6 +16,9 @@ and both mixed in one sentence. No account, no cloud, no subscription.
 
 - **One hotkey, from anywhere.** Hold it while you talk, or tap to start and tap to stop. A key combination
   or a mouse button (middle, back, forward).
+- **Dictation into any app.** A second hotkey (`Ctrl+Shift+Space`) types what you say straight into the app
+  you're in: a chat, an email, your code editor. Your clipboard is put back afterwards. Optionally keeps
+  each dictation as a memo too.
 - **Never loses a thought.** The audio is saved before anything else, so a memo survives a crash or a failed
   transcription.
 - **Search that understands Greek.** Ignores accents and case (`σκεψη` finds `Σκέψη`), and also finds memos by

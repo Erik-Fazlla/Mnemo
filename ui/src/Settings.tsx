@@ -4,7 +4,8 @@ import { open, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
 import { api, type AppStatus, type RestorePreview, type Settings, type UpdateInfo } from "./api";
 import { bytes, fullDate } from "./format";
-import { acceleratorFrom, hotkeyLabel, mouseHotkeyFrom, type Capture } from "./hotkey";
+import { sameHotkey } from "./hotkey";
+import { HotkeyField } from "./HotkeyField";
 import { DictionaryPanel, MicPanel } from "./SettingsPanels";
 import type { ReactNode } from "react";
 import { IconAdjustments, IconBook, IconDatabase, IconMicrophone } from "@tabler/icons-react";
@@ -58,7 +59,6 @@ export function SettingsDialog({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
-  const [hotkeyHint, setHotkeyHint] = useState<string | null>(null);
   const [version, setVersion] = useState("");
   const [update, setUpdate] = useState<UpdateInfo | null | undefined>(undefined);
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
@@ -84,16 +84,6 @@ export function SettingsDialog({
 
   if (!s) return null;
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS({ ...s, [k]: v });
-  const apply = (c: Capture, input: HTMLInputElement) => {
-    if (!c) return;
-    if ("error" in c) {
-      setHotkeyHint(c.error);
-      return;
-    }
-    setHotkeyHint(null);
-    set("hotkey", c.hotkey);
-    input.blur();
-  };
 
   const checkNow = async () => {
     setUpdating(true);
@@ -212,39 +202,33 @@ export function SettingsDialog({
             <>
               <section className="group card">
                 <h3 className="label">Recording</h3>
-                <label className="field">
-                  <span>Record hotkey</span>
-                  <input
-                    readOnly
-                    className={`input hotkey ${capturing ? "capturing" : ""}`}
-                    value={capturing ? "Press a key combo or a mouse button…" : hotkeyLabel(s.hotkey)}
-                    onFocus={() => {
-                      setCapturing(true);
-                      setHotkeyHint(null);
-                    }}
-                    onBlur={() => setCapturing(false)}
-                    onKeyDown={(e) => {
-                      e.preventDefault();
-                      if (e.key === "Escape") {
-                        (e.target as HTMLInputElement).blur();
-                        return;
-                      }
-                      apply(acceleratorFrom(e.nativeEvent), e.target as HTMLInputElement);
-                    }}
-                    onMouseDown={(e) => {
-                      if (!capturing || e.button === 0 || e.button === 2) return;
-                      e.preventDefault();
-                      apply(mouseHotkeyFrom(e.nativeEvent), e.target as HTMLInputElement);
-                    }}
-                    onMouseUp={(e) => e.button !== 0 && e.preventDefault()}
-                    onAuxClick={(e) => e.preventDefault()}
-                  />
-                  {hotkeyHint && <small className="form-error">{hotkeyHint}</small>}
-                  <small>
-                    Hold it while you talk, or tap to start and tap again to stop. Esc cancels a recording. Mouse side
-                    buttons and the middle button work too; click here, then press one.
-                  </small>
-                </label>
+                <HotkeyField
+                  label="Record hotkey"
+                  value={s.hotkey}
+                  onChange={(h) => set("hotkey", h)}
+                  onCapturing={setCapturing}
+                  validate={(h) => (sameHotkey(h, s.dictationHotkey) ? "That's the dictation hotkey. Pick another one." : null)}
+                >
+                  Hold it while you talk, or tap to start and tap again to stop. Esc cancels a recording. Mouse side
+                  buttons and the middle button work too; click here, then press one.
+                </HotkeyField>
+                <HotkeyField
+                  label="Dictation hotkey"
+                  value={s.dictationHotkey}
+                  onChange={(h) => set("dictationHotkey", h)}
+                  onCapturing={setCapturing}
+                  onClear={() => set("dictationHotkey", "")}
+                  validate={(h) => (sameHotkey(h, s.hotkey) ? "That's the record hotkey. Pick another one." : null)}
+                >
+                  Types what you say into the app you're in (a chat, an email, your editor) instead of saving a memo.
+                  Hold or tap it the same way.
+                </HotkeyField>
+                <Toggle
+                  title="Also save dictations"
+                  help="Keep each dictation as a memo in your library too."
+                  checked={s.dictationSave}
+                  onChange={(v) => set("dictationSave", v)}
+                />
                 <Toggle title="Start and stop sound" help="A short chime when recording starts and stops." checked={s.chime} onChange={(v) => set("chime", v)} />
                 <Toggle
                   title="Remember where I was"

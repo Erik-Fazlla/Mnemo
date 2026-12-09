@@ -1079,6 +1079,18 @@ mark {
   cursor: pointer;
   font-weight: 600;
 }
+.hotkey-row {
+  display: flex;
+  gap: 8px;
+}
+.hotkey-row .input {
+  flex: 1;
+  min-width: 0;
+}
+.hotkey.off:not(.capturing) {
+  color: var(--muted);
+  font-weight: 500;
+}
 .hotkey.capturing {
   border-color: var(--accent);
   color: var(--accent);

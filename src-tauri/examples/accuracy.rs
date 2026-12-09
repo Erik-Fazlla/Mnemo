@@ -85,7 +85,7 @@ fn main() -> anyhow::Result<()> {
         let id = model.file_stem().unwrap().to_string_lossy().trim_start_matches("ggml-").to_string();
         let mut w = Whisper::load(model, &id)?;
         for &(form, round_trip, auto_level, vocabulary) in &forms {
-            let opts = Options { language: "auto", vocabulary, auto_level };
+            let opts = Options { language: "auto", vocabulary, auto_level, abort: None };
             let (mut errs, mut total) = (0usize, 0usize);
             let t = Instant::now();
             details.push_str(&format!("\n## {id} · {form}\n\n| # | Lang | Errors | Transcript |\n|---|---|---|---|\n"));
