@@ -18,6 +18,8 @@ pub struct ModelInfo {
     pub size: u64,
     #[serde(skip)]
     pub sha256: &'static str,
+    #[serde(skip)]
+    pub url: &'static str,
 }
 
 pub const DEFAULT_MODEL: &str = "large-v3-turbo-q8_0";
@@ -29,6 +31,7 @@ pub const MODELS: &[ModelInfo] = &[
         file: "ggml-large-v3-turbo-q8_0.bin",
         size: 874_188_075,
         sha256: "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1",
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin",
     },
     ModelInfo {
         id: "large-v3-turbo-q5_0",
@@ -36,6 +39,7 @@ pub const MODELS: &[ModelInfo] = &[
         file: "ggml-large-v3-turbo-q5_0.bin",
         size: 574_041_195,
         sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
     },
     ModelInfo {
         id: "large-v3-turbo",
@@ -43,6 +47,7 @@ pub const MODELS: &[ModelInfo] = &[
         file: "ggml-large-v3-turbo.bin",
         size: 1_624_555_275,
         sha256: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin",
     },
 ];
 
@@ -78,8 +83,29 @@ fn emit(app: &AppHandle, m: &ModelInfo, state: &'static str, downloaded: u64, er
 }
 
 fn url(m: &ModelInfo) -> String {
-    format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{}", m.file)
+    m.url.to_string()
 }
+
+/// The optional meaning-search model (paraphrase-multilingual-MiniLM-L12-v2, int8 ONNX) and its
+/// tokenizer. Both must be installed for meaning search.
+pub static MEANING_FILES: [ModelInfo; 2] = [
+    ModelInfo {
+        id: "meaning-model",
+        label: "Search by meaning: model",
+        file: "meaning-minilm-l12-int8.onnx",
+        size: 118_054_609,
+        sha256: "d6ea442ff6a891daefed7c83b2f596fc5dc66bf697e4d006236f64f34bbcf4c8",
+        url: "https://huggingface.co/Xenova/paraphrase-multilingual-MiniLM-L12-v2/resolve/main/onnx/model_int8.onnx",
+    },
+    ModelInfo {
+        id: "meaning-tokenizer",
+        label: "Search by meaning: tokenizer",
+        file: "meaning-minilm-l12-tokenizer.json",
+        size: 17_082_913,
+        sha256: "b60b6b43406a48bf3638526314f3d232d97058bc93472ff2de930d43686fa441",
+        url: "https://huggingface.co/Xenova/paraphrase-multilingual-MiniLM-L12-v2/resolve/main/tokenizer.json",
+    },
+];
 
 /// Download with resume and retries (the network here drops DNS lookups now and then).
 pub async fn download(app: &AppHandle, models_dir: &Path, m: &'static ModelInfo) -> Result<()> {

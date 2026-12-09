@@ -6,6 +6,10 @@
 //! - MNEMO_SELFTEST_DICTATION=<16 kHz mono PCM16 wav>: instead, runs that file through the
 //!   dictation path, which types the text into whatever window has the focus
 //!
+//! - MNEMO_SELFTEST_MEANING=1: instead, adds Greek/English typed notes, waits for the
+//!   meaning-search index (the model files must already be in the models folder) and runs
+//!   a few searches
+//!
 //! - MNEMO_SELFTEST_UPDATE=1: instead, checks GitHub for a newer version and downloads it,
 //!   which verifies its signature (nothing is installed)
 //!
@@ -25,6 +29,8 @@ pub fn maybe_spawn(app: &AppHandle) {
     std::thread::spawn(move || {
         let result = if std::env::var_os("MNEMO_SELFTEST_UPDATE").is_some() {
             tauri::async_runtime::block_on(crate::updater::selftest(&app))
+        } else if std::env::var_os("MNEMO_SELFTEST_MEANING").is_some() {
+            meaning(&app)
         } else if let Some(wav) = std::env::var_os("MNEMO_SELFTEST_DICTATION") {
             dictation(&app, std::path::Path::new(&wav))
         } else {
@@ -78,6 +84,51 @@ fn dictation(app: &AppHandle, wav: &std::path::Path) -> anyhow::Result<serde_jso
     std::thread::sleep(Duration::from_secs(1));
     let saved = lock(&st.store).get(&id)?.map(|m| m.transcript);
     Ok(json!({ "ok": !abs.exists(), "id": id, "audioMs": ms, "handledMs": done_ms, "savedAsMemo": saved }))
+}
+
+fn meaning(app: &AppHandle) -> anyhow::Result<serde_json::Value> {
+    let st = app.state::<AppState>();
+    anyhow::ensure!(crate::meaning::available(&st), "meaning model not installed or CPU unsupported");
+    let notes = [
+        "How much should I charge the new client for the website?",
+        "Πόσα να χρεώσω τον πελάτη για το site;",
+        "Remind me to call the dentist on Monday",
+        "Να πάρω τηλέφωνο τον οδοντίατρο τη Δευτέρα",
+        "Buy milk, eggs and coffee beans",
+        "Να αγοράσω γάλα και αυγά",
+        "I need to refactor the login code, the tests keep failing",
+    ];
+    let mut ids = Vec::new();
+    for (i, text) in notes.iter().enumerate() {
+        let id = ulid::Ulid::new().to_string();
+        let store = lock(&st.store);
+        store.create_text_memo(&id, now_ms() - i as i64 * 1000, text)?;
+        ids.push((id, *text));
+    }
+    let t = Instant::now();
+    loop {
+        let (done, total) = lock(&st.store).vector_progress(crate::meaning::MODEL_ID)?;
+        let ours = ids.iter().filter(|(id, _)| lock(&st.store).vectors(crate::meaning::MODEL_ID).map(|v| v.iter().any(|(x, _)| x == id)).unwrap_or(false)).count();
+        if ours == ids.len() {
+            log::info!("selftest: indexed {done}/{total} in {:.1}s", t.elapsed().as_secs_f32());
+            break;
+        }
+        anyhow::ensure!(t.elapsed() < Duration::from_secs(600), "indexing timed out at {done}/{total}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let index_s = t.elapsed().as_secs_f32();
+    let mut results = serde_json::Map::new();
+    for q in ["pricing", "γιατρός", "groceries", "ψώνια", "bug in authentication"] {
+        let t = Instant::now();
+        let hits = crate::meaning::search(&st, q, 5);
+        let ms = t.elapsed().as_millis();
+        let texts: Vec<String> = hits
+            .iter()
+            .filter_map(|(id, s)| ids.iter().find(|(i, _)| i == id).map(|(_, t)| format!("{s:.2} {t}")))
+            .collect();
+        results.insert(q.into(), json!({ "ms": ms, "hits": texts }));
+    }
+    Ok(json!({ "ok": true, "indexSeconds": index_s, "searches": results }))
 }
 
 fn run(app: &AppHandle) -> anyhow::Result<serde_json::Value> {

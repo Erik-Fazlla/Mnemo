@@ -9,7 +9,7 @@ use crate::search;
 
 pub type Result<T> = rusqlite::Result<T>;
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 pub const MAX_AUTO_ATTEMPTS: i64 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -276,6 +276,16 @@ impl Store {
                 conn.execute_batch("ALTER TABLE memos ADD COLUMN peaks BLOB;")?;
             }
         }
+        if version < 6 {
+            // v6: meaning-search vectors (optional model). Dropped whenever the text changes.
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS memo_vectors(
+                     memo_id TEXT PRIMARY KEY REFERENCES memos(id) ON DELETE CASCADE,
+                     model TEXT NOT NULL,
+                     vec BLOB NOT NULL
+                 );",
+            )?;
+        }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self { conn })
     }
@@ -389,6 +399,7 @@ impl Store {
              WHERE id=?1",
             params![id, text, search::normalize(text), language, engine],
         )?;
+        self.drop_vector(id)?;
         Ok(())
     }
 
@@ -448,6 +459,7 @@ impl Store {
             "UPDATE memos SET transcript=?2, transcript_search=?3, edited_at=?4 WHERE id=?1",
             params![id, text, search::normalize(text), now],
         )?;
+        self.drop_vector(id)?;
         Ok(())
     }
 
@@ -459,6 +471,7 @@ impl Store {
             "UPDATE memos SET transcript=?2, transcript_search=?3, edited_at=NULL WHERE id=?1",
             params![id, raw, search::normalize(&raw)],
         )?;
+        self.drop_vector(id)?;
         Ok(())
     }
 
@@ -608,6 +621,70 @@ impl Store {
         ))?;
         let rows = stmt.query_map(params![limit, offset, app], memo_from_row)?.collect();
         rows
+    }
+
+    fn drop_vector(&self, id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM memo_vectors WHERE memo_id=?1", params![id])?;
+        Ok(())
+    }
+
+    /// Transcribed memos (not in Trash) that have no meaning-search vector for `model` yet,
+    /// newest first: (id, transcript).
+    pub fn missing_vectors(&self, model: &str, limit: i64) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT m.id, m.transcript FROM memos m
+             LEFT JOIN memo_vectors v ON v.memo_id = m.id AND v.model = ?1
+             WHERE v.memo_id IS NULL AND m.deleted_at IS NULL AND m.status = 'done'
+               AND trim(coalesce(m.transcript, '')) <> ''
+             ORDER BY m.started_at DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![model, limit], |r| Ok((r.get(0)?, r.get(1)?)))?.collect();
+        rows
+    }
+
+    pub fn set_vector(&self, id: &str, model: &str, vec: &[f32]) -> Result<()> {
+        let bytes: Vec<u8> = vec.iter().flat_map(|x| x.to_le_bytes()).collect();
+        self.conn.execute(
+            "INSERT INTO memo_vectors(memo_id, model, vec) VALUES(?1, ?2, ?3)
+             ON CONFLICT(memo_id) DO UPDATE SET model=excluded.model, vec=excluded.vec",
+            params![id, model, bytes],
+        )?;
+        Ok(())
+    }
+
+    /// Every stored vector for `model` of a memo not in Trash.
+    pub fn vectors(&self, model: &str) -> Result<Vec<(String, Vec<f32>)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT v.memo_id, v.vec FROM memo_vectors v JOIN memos m ON m.id = v.memo_id
+             WHERE v.model = ?1 AND m.deleted_at IS NULL",
+        )?;
+        let rows = stmt
+            .query_map(params![model], |r| {
+                let bytes: Vec<u8> = r.get(1)?;
+                let vec = bytes.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+                Ok((r.get(0)?, vec))
+            })?
+            .collect();
+        rows
+    }
+
+    /// (memos with a vector, memos that could have one) for `model`: indexing progress.
+    pub fn vector_progress(&self, model: &str) -> Result<(i64, i64)> {
+        self.conn
+            .query_row(
+                "SELECT
+                   (SELECT count(*) FROM memo_vectors v JOIN memos m ON m.id = v.memo_id
+                     WHERE v.model = ?1 AND m.deleted_at IS NULL),
+                   (SELECT count(*) FROM memos WHERE deleted_at IS NULL AND status = 'done'
+                     AND trim(coalesce(transcript, '')) <> '')",
+                params![model],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+    }
+
+    pub fn clear_vectors(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM memo_vectors", [])?;
+        Ok(())
     }
 
     /// Memos recorded in [from, to), oldest first, excluding Trash (the weekly digest).
@@ -894,6 +971,26 @@ mod tests {
         assert!(m.error.unwrap().contains("closed while transcribing"));
         s.retry("tx").unwrap();
         assert!(s.claim_next_job().unwrap().is_some(), "manual retry still works");
+    }
+
+    #[test]
+    fn vectors_are_stored_listed_and_dropped_when_text_changes() {
+        let s = Store::open_in_memory().unwrap();
+        transcribed(&s, "a", 1, "pricing for the client");
+        transcribed(&s, "b", 2, "buy milk");
+        transcribed(&s, "c", 3, "");
+        let missing = |s: &Store| s.missing_vectors("m", 10).unwrap().into_iter().map(|r| r.0).collect::<Vec<_>>();
+        assert_eq!(missing(&s), ["b", "a"]);
+        s.set_vector("a", "m", &[0.5, -1.0]).unwrap();
+        assert_eq!(missing(&s), ["b"]);
+        assert_eq!(s.vectors("m").unwrap(), vec![("a".to_string(), vec![0.5, -1.0])]);
+        assert_eq!(s.vector_progress("m").unwrap(), (1, 2));
+        assert!(s.vectors("other").unwrap().is_empty());
+        s.edit_transcript("a", "new text", 5).unwrap();
+        assert!(s.vectors("m").unwrap().is_empty(), "edited text needs a new vector");
+        s.set_vector("a", "m", &[1.0]).unwrap();
+        s.soft_delete("a", 6).unwrap();
+        assert!(s.vectors("m").unwrap().is_empty(), "Trash is never a search result");
     }
 
     #[test]

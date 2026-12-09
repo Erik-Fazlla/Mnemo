@@ -34,6 +34,9 @@ pub struct MemoDto {
     pub context: Option<ContextDto>,
     /// Waveform points 0–255; None while not computed (or not computable).
     pub peaks: Option<Vec<u8>>,
+    /// Set on search results found by meaning rather than by the words typed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub similar: Option<f32>,
 }
 
 #[derive(Serialize)]
@@ -91,6 +94,7 @@ fn dto(st: &AppState, m: Memo, reminder: Option<Reminder>, context: Option<Conte
         engine: m.engine,
         error: m.error,
         edited: m.edited_at.is_some(),
+        similar: None,
     }
 }
 
@@ -144,7 +148,91 @@ pub fn search_memos(st: State<AppState>, query: String, app: Option<String>) -> 
         let rows = store.search(&query, 500, app.as_deref()).map_err(err)?;
         (rows, (reminder_map(&store)?, context_map(&store)?))
     };
-    Ok(dtos(&st, rows, maps))
+    let mut out = dtos(&st, rows, maps);
+    // Then memos close in meaning that the words didn't find (only with the optional model).
+    let similar = crate::meaning::search(&st, &query, MAX_SIMILAR + out.len());
+    if !similar.is_empty() {
+        let have: std::collections::HashSet<String> = out.iter().map(|m| m.id.clone()).collect();
+        let picked: Vec<(String, f32)> = similar.into_iter().filter(|(id, _)| !have.contains(id)).take(MAX_SIMILAR).collect();
+        let mut rows = Vec::new();
+        {
+            let store = lock(&st.store);
+            for (id, score) in &picked {
+                if let Ok(Some(m)) = store.get(id) {
+                    let in_app = app.as_deref().is_none_or(|a| {
+                        store.context(id).ok().flatten().and_then(|c| c.app_exe).is_some_and(|e| e.eq_ignore_ascii_case(a))
+                    });
+                    if in_app {
+                        rows.push((m, *score));
+                    }
+                }
+            }
+        }
+        let scores: Vec<f32> = rows.iter().map(|r| r.1).collect();
+        let found = memo_dtos(&st, rows.into_iter().map(|r| r.0).collect())?;
+        out.extend(found.into_iter().zip(scores).map(|(mut m, s)| {
+            m.similar = Some(s);
+            m
+        }));
+    }
+    Ok(out)
+}
+
+/// At most this many "similar" results after the word matches.
+const MAX_SIMILAR: usize = 20;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeaningStatus {
+    /// This CPU can run the model (AVX2).
+    supported: bool,
+    installed: bool,
+    downloading: bool,
+    /// Memos indexed / memos that can be indexed.
+    indexed: i64,
+    total: i64,
+    /// Download size of both files.
+    size: u64,
+}
+
+#[tauri::command]
+pub fn meaning_status(st: State<AppState>) -> CmdResult<MeaningStatus> {
+    let (indexed, total) = lock(&st.store).vector_progress(crate::meaning::MODEL_ID).map_err(err)?;
+    Ok(MeaningStatus {
+        supported: crate::meaning::cpu_supported(),
+        installed: crate::meaning::installed(&st),
+        downloading: MEANING_DOWNLOADING.load(Ordering::SeqCst),
+        indexed,
+        total,
+        size: crate::model::MEANING_FILES.iter().map(|f| f.size).sum(),
+    })
+}
+
+static MEANING_DOWNLOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[tauri::command]
+pub fn download_meaning(app: AppHandle) -> CmdResult<()> {
+    if !crate::meaning::cpu_supported() {
+        return Err("This PC's processor can't run the meaning-search model (it needs AVX2).".into());
+    }
+    if MEANING_DOWNLOADING.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = crate::meaning::download(&app).await {
+            log::error!("meaning model download failed: {e:#}");
+        }
+        MEANING_DOWNLOADING.store(false, Ordering::SeqCst);
+        let _ = app.emit("meaning-progress", ());
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn remove_meaning(app: AppHandle, st: State<AppState>) -> CmdResult<()> {
+    crate::meaning::remove(&st).map_err(err)?;
+    let _ = app.emit("meaning-progress", ());
+    Ok(())
 }
 
 #[derive(Serialize)]
