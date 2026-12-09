@@ -112,6 +112,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         mic_test: Mutex::new(None),
         mic_test_level: Default::default(),
         export_lock: Mutex::new(()),
+        overlay_gen: std::sync::atomic::AtomicU64::new(0),
     });
 
     let handle = app.handle().clone();

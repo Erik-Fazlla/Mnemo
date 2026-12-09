@@ -13,13 +13,14 @@ type Props = {
   label?: string;
 };
 
-/** Shared waveform for list rows, the player, the overlay and the mic test. Missing peaks draw a dotted line. */
+/** Shared waveform for list rows, the player, the overlay and the mic test. Missing peaks draw a dotted line, or a flat seekable track in the player. */
 export function Waveform({ peaks, bars, height, progress, onSeek, tone = "accent", className = "", label }: Props) {
   const ref = useRef<HTMLDivElement>(null);
-  if (!peaks) {
+  if (!peaks && !onSeek) {
     return <div className={`wave wave-empty ${className}`} style={{ height }} aria-hidden="true" />;
   }
-  const values = resample(peaks, bars);
+  // A seekable waveform without points (older memo, not backfilled yet) stays usable as a flat track.
+  const values = peaks ? resample(peaks, bars) : Array<number>(bars).fill(0);
   const cut = progress === undefined ? bars : Math.round(progress * bars);
   const seek = (clientX: number) => {
     const r = ref.current?.getBoundingClientRect();

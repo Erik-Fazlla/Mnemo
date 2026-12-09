@@ -3,7 +3,7 @@ use crate::settings::Settings;
 use mnemo_core::hotkey::HotkeyMachine;
 use mnemo_core::store::Store;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
@@ -74,6 +74,8 @@ pub struct AppState {
     pub mic_test_level: Arc<AtomicU32>,
     /// Serializes Markdown export so two syncs never write the same note at once.
     pub export_lock: Mutex<()>,
+    /// Bumped on every recording start and stop; a delayed overlay hide only runs if it is unchanged.
+    pub overlay_gen: AtomicU64,
 }
 
 /// Lock that survives a panic in another thread instead of poisoning the whole app.

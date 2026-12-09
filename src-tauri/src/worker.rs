@@ -8,6 +8,7 @@ use crate::state::{lock, AppState};
 use crate::transcriber::{Options, Transcriber, Whisper};
 use crate::tray;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -16,6 +17,8 @@ const KEEP_WARM: Duration = Duration::from_secs(600);
 const LOAD_RETRY: Duration = Duration::from_secs(30);
 /// Waveform points stored per memo.
 const PEAKS: usize = 64;
+/// Reload the list after this many backfilled waveforms (and when the backfill finishes).
+const BACKFILL_BATCH: u32 = 25;
 
 pub fn spawn(app: AppHandle) {
     let (tx, rx) = std::sync::mpsc::channel::<()>();
@@ -37,6 +40,8 @@ fn run(app: AppHandle, wake: Receiver<()>) {
     let st = app.state::<AppState>();
     let mut engine: Engine = None;
     let mut last_used = Instant::now();
+    // Older memos given a waveform since the list last reloaded.
+    let mut backfilled = 0u32;
     let mut load_failed_notice = false;
     loop {
         let (model_id, language, vocabulary, dictionary) = {
@@ -51,7 +56,16 @@ fn run(app: AppHandle, wake: Receiver<()>) {
             Ok(Some(j)) => j,
             Ok(None) => {
                 if backfill_one(&st) {
+                    backfilled += 1;
+                    if backfilled >= BACKFILL_BATCH {
+                        backfilled = 0;
+                        let _ = app.emit("memos-changed", ());
+                    }
                     continue; // more may be missing; check the queue again first
+                }
+                if backfilled > 0 {
+                    backfilled = 0;
+                    let _ = app.emit("memos-changed", ());
                 }
                 if engine.is_some() && last_used.elapsed() > KEEP_WARM {
                     log::info!("unloading idle model");
@@ -183,14 +197,34 @@ fn run(app: AppHandle, wake: Receiver<()>) {
 }
 
 /// Computes waveform points for one older memo. Returns true when one was handled.
+/// Skipped while recording, so it never competes with the microphone.
 fn backfill_one(st: &AppState) -> bool {
+    if st.recording.load(Ordering::SeqCst) {
+        return false;
+    }
     let next = lock(&st.store).next_missing_peaks();
     let Ok(Some((id, rel))) = next else { return false };
-    let points = match mnemo_core::opus_file::read_any(&st.paths.resolve(&rel)) {
-        Ok(audio) => mnemo_core::peaks::peaks(&audio, PEAKS),
-        Err(e) => {
-            log::warn!("waveform for {id}: {e}");
-            Vec::new() // marks it as tried
+    let read = |rel: &str| mnemo_core::opus_file::read_any(&st.paths.resolve(rel)).map(|a| mnemo_core::peaks::peaks(&a, PEAKS));
+    let points = match read(&rel) {
+        Ok(p) => p,
+        Err(first) => {
+            // The recording may have just been compressed (new path, old file gone) or be briefly
+            // locked by another program: look the memo up again and try once more.
+            std::thread::sleep(Duration::from_secs(2));
+            let again = lock(&st.store)
+                .next_missing_peaks()
+                .ok()
+                .flatten()
+                .filter(|(i, _)| *i == id)
+                .map(|(_, r)| r)
+                .unwrap_or(rel);
+            match read(&again) {
+                Ok(p) => p,
+                Err(e) => {
+                    log::warn!("waveform for {id}: {first}; retry: {e}");
+                    Vec::new() // marks it as tried
+                }
+            }
         }
     };
     if let Err(e) = lock(&st.store).set_peaks(&id, &points) {

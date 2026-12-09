@@ -127,6 +127,7 @@ fn start(app: &AppHandle, mode: &'static str) -> anyhow::Result<()> {
     };
     *lock(&st.active) = Some(Active { id: id.clone(), abs_path: abs, recorder });
     st.recording.store(true, Ordering::SeqCst);
+    st.overlay_gen.fetch_add(1, Ordering::SeqCst);
 
     if let Err(e) = app.global_shortcut().register(ESC) {
         log::warn!("could not register Esc for cancel: {e}");
@@ -154,10 +155,13 @@ fn stop(app: &AppHandle, cancel: bool) {
         },
     );
     // Let the overlay play its short closing animation, unless a new recording started meanwhile.
+    let generation = st.overlay_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let handle = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(OVERLAY_CLOSE_MS));
-        if !handle.state::<AppState>().recording.load(Ordering::SeqCst) {
+        let st = handle.state::<AppState>();
+        // A recording started or stopped since: that one owns the overlay now.
+        if st.overlay_gen.load(Ordering::SeqCst) == generation && !st.recording.load(Ordering::SeqCst) {
             hide_overlay(&handle);
         }
     });
