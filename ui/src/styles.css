@@ -1176,6 +1176,12 @@ mark {
 .mic-wave .wave i {
   max-width: 6px;
 }
+/* Before the test starts the box keeps its full height (the band sits inside it); the dotted
+   line is the silence baseline under the bottom-aligned bars. */
+.mic-wave .wave-empty {
+  height: 56px !important;
+  align-self: stretch;
+}
 /* Bars are bottom-aligned; speech between -32 and -10 dBFS reaches into this band (39% and up). */
 .good-band {
   position: absolute;
