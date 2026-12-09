@@ -203,10 +203,13 @@ export function levelDb(rms: number): number {
   return rms > 0 ? Math.max(-90, 20 * Math.log10(rms)) : -90;
 }
 
+/** Below this RMS (-40 dBFS) the microphone is too quiet to transcribe well. */
+export const QUIET_RMS = 0.01;
+
 /** Plain-words verdict on the loudest level seen during the microphone test. */
 export function levelVerdict(loudestRms: number): { tone: "bad" | "ok" | "good"; text: string } {
   const db = levelDb(loudestRms);
-  if (db < -40) return { tone: "bad", text: "Very quiet. Raise the boost, or move closer to the microphone." };
+  if (loudestRms < QUIET_RMS) return { tone: "bad", text: "Very quiet. Raise the boost, or move closer to the microphone." };
   if (db < -28) return { tone: "ok", text: "A bit quiet, but Mnemo evens it out. More boost can still help." };
   if (db > -6) return { tone: "ok", text: "Very loud; it may distort. Lower the boost a little." };
   return { tone: "good", text: "Good level." };

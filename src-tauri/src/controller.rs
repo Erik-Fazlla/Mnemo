@@ -15,6 +15,8 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 /// Recordings shorter than this are accidental taps and are dropped entirely.
 const MIN_RECORDING_MS: u64 = 500;
 const ESC: &str = "Escape";
+/// How long the overlay stays up after a recording ends, for its "Saved" / "Cancelled" fade.
+const OVERLAY_CLOSE_MS: u64 = 260;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +25,9 @@ pub struct RecorderEvent {
     /// "hold" while the key is down and undecided, "toggle" after a tap.
     pub mode: &'static str,
     pub started_at: Option<i64>,
+    /// Set once, when a recording ends: "saved" or "cancelled", so the overlay can show it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<&'static str>,
 }
 
 pub fn spawn(app: AppHandle) {
@@ -139,8 +144,23 @@ fn stop(app: &AppHandle, cancel: bool) {
     let Some(active) = lock(&st.active).take() else { return };
     st.recording.store(false, Ordering::SeqCst);
     let _ = app.global_shortcut().unregister(ESC);
-    hide_overlay(app);
-    emit_state(app, false, "hold");
+    let _ = app.emit(
+        "recorder",
+        RecorderEvent {
+            recording: false,
+            mode: "hold",
+            started_at: None,
+            outcome: Some(if cancel { "cancelled" } else { "saved" }),
+        },
+    );
+    // Let the overlay play its short closing animation, unless a new recording started meanwhile.
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(OVERLAY_CLOSE_MS));
+        if !handle.state::<AppState>().recording.load(Ordering::SeqCst) {
+            hide_overlay(&handle);
+        }
+    });
 
     let result = active.recorder.stop();
     if !cancel && lock(&st.settings).chime {
@@ -195,7 +215,7 @@ fn emit_state(app: &AppHandle, recording: bool, mode: &'static str) {
 }
 
 fn emit_state_at(app: &AppHandle, recording: bool, mode: &'static str, started_at: Option<i64>) {
-    let _ = app.emit("recorder", RecorderEvent { recording, mode, started_at });
+    let _ = app.emit("recorder", RecorderEvent { recording, mode, started_at, outcome: None });
 }
 
 pub fn notice(app: &AppHandle, msg: &str) {
@@ -219,7 +239,7 @@ fn spawn_level_pump(app: AppHandle) {
 
 fn show_overlay(app: &AppHandle) {
     let Some(w) = app.get_webview_window("overlay") else { return };
-    let size = w.outer_size().unwrap_or(tauri::PhysicalSize::new(300, 52));
+    let size = w.outer_size().unwrap_or(tauri::PhysicalSize::new(370, 88));
     let monitor = app
         .cursor_position()
         .ok()
@@ -228,7 +248,8 @@ fn show_overlay(app: &AppHandle) {
     if let Some(m) = monitor {
         let area = m.work_area();
         let x = area.position.x + (area.size.width as i32 - size.width as i32) / 2;
-        let y = area.position.y + area.size.height as i32 - size.height as i32 - 48;
+        // The window has 18 px of transparent room around the pill for its glow.
+        let y = area.position.y + area.size.height as i32 - size.height as i32 - 30;
         let _ = w.set_position(PhysicalPosition::new(x, y));
     }
     let _ = w.set_ignore_cursor_events(true);

@@ -209,3 +209,29 @@ export function installDevMock() {
   (window as unknown as { __TAURI_INTERNALS__: Record<string, unknown> }).__TAURI_INTERNALS__.convertFileSrc =
     (p: string) => `data:audio/wav;base64,${p}`;
 }
+
+/**
+ * overlay.html in a browser: ?demo plays a recording (toggle mode) with speech-like levels;
+ * add ?quiet for near-silence (the warning appears after 2 s) or ?saved to end it after 3 s.
+ */
+export function installOverlayDemo() {
+  mockWindows("overlay");
+  mockIPC(() => null, { shouldMockEvents: true });
+  if (!params.has("demo")) return;
+  const quiet = params.has("quiet");
+  setTimeout(() => {
+    emit("recorder", { recording: true, mode: "toggle", startedAt: Date.now() });
+    let t = 0;
+    const timer = window.setInterval(() => {
+      t += 1;
+      const speech = 0.04 * Math.abs(Math.sin(t / 3)) * (0.4 + Math.random() * 0.8);
+      emit("level", quiet ? 0.002 * Math.random() : speech);
+    }, 66);
+    if (params.has("saved")) {
+      setTimeout(() => {
+        clearInterval(timer);
+        emit("recorder", { recording: false, mode: "hold", startedAt: null, outcome: "saved" });
+      }, 3000);
+    }
+  }, 300);
+}

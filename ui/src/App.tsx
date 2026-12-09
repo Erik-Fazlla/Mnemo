@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { IconDownload, IconSparkles } from "@tabler/icons-react";
 import { api, type AppCount, type AppStatus, type Memo, type ModelProgress, type RecorderEvent, type UpdateInfo } from "./api";
-import { bytes, dayLabel as dayLabelShort, duration, groupByDay, preview, timeLabel } from "./format";
+import { dayLabel as dayLabelShort, duration, groupByDay, preview, timeLabel } from "./format";
 import { SettingsDialog, type Tab as SettingsTab } from "./Settings";
 import { TopBar } from "./TopBar";
 import { MemoList } from "./MemoList";
 import { MemoView } from "./MemoView";
 import { EmptyState } from "./EmptyState";
+import { Banners } from "./Banners";
 
 interface Toast {
   id: number;
@@ -173,7 +173,6 @@ export function App() {
   }, [memos, selectedId, remove, newNote]);
 
   const modelMissing = !!status && !status.model.installed;
-  const downloading = progress?.state === "downloading" || progress?.state === "verifying" || status?.model.downloading;
 
   return (
     <div className="app">
@@ -188,65 +187,23 @@ export function App() {
         onSettings={() => openSettings()}
       />
 
-      {update && (
-        <div className="banner card">
-          <IconSparkles size={20} className="banner-icon" aria-hidden="true" />
-          <div className="banner-text">
-            <strong>Mnemo {update.version} is available.</strong>
-            <span>
-              {installing
-                ? "Downloading… Mnemo restarts by itself when the update is installed."
-                : "It installs in a few seconds and keeps all your memos and settings."}
-            </span>
-          </div>
-          <button className="btn" onClick={() => setUpdate(null)} disabled={installing}>
-            Later
-          </button>
-          <button
-            className="btn primary"
-            disabled={installing}
-            onClick={async () => {
-              setInstalling(true);
-              try {
-                await api.installUpdate();
-              } catch (e) {
-                toast(String(e));
-                setInstalling(false);
-              }
-            }}
-          >
-            Install and restart
-          </button>
-        </div>
-      )}
-
-      {modelMissing && (
-        <div className="banner card">
-          <IconDownload size={20} className="banner-icon" aria-hidden="true" />
-          <div className="banner-text">
-            <strong>One more step: download the speech model.</strong>
-            <span>
-              {status.model.selected.label}. It downloads once, then Mnemo works fully offline. Recordings made before it
-              finishes are kept and transcribed afterwards.
-            </span>
-            {downloading && progress && (
-              <div className="progress-row">
-                <div className="progress" aria-label="Download progress">
-                  <div style={{ width: `${(100 * progress.downloaded) / Math.max(1, progress.total)}%` }} />
-                </div>
-                <span className="num">
-                  {progress.state === "verifying" ? "Verifying…" : `${bytes(progress.downloaded)} of ${bytes(progress.total)}`}
-                </span>
-              </div>
-            )}
-          </div>
-          {!downloading && (
-            <button className="btn primary" onClick={() => api.downloadModel().then(reload)}>
-              Download
-            </button>
-          )}
-        </div>
-      )}
+      <Banners
+        update={update}
+        installing={installing}
+        onLater={() => setUpdate(null)}
+        onInstall={async () => {
+          setInstalling(true);
+          try {
+            await api.installUpdate();
+          } catch (e) {
+            toast(String(e));
+            setInstalling(false);
+          }
+        }}
+        status={status}
+        progress={progress}
+        onDownload={() => api.downloadModel().then(reload)}
+      />
 
       <main className="panes">
         <MemoList

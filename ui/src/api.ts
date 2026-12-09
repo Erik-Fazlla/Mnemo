@@ -116,6 +116,8 @@ export interface RecorderEvent {
   recording: boolean;
   mode: "hold" | "toggle";
   startedAt: number | null;
+  /** Sent once when a recording ends. */
+  outcome?: "saved" | "cancelled";
 }
 
 export const api = {
