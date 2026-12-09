@@ -7,7 +7,7 @@ your own computer and files it in a searchable library with the time and the app
 and both mixed in one sentence. No account, no cloud, no subscription.
 
 <p align="center">
-  <img src="docs/img/library.png" alt="Mnemo's library: memos grouped by day, a Greek memo open with its recording and transcript" width="800">
+  <img src="docs/img/library.png" alt="Mnemo's library: memos with their waveforms, grouped by day, a Greek memo open in the waveform player" width="800">
 </p>
 
 **[Download for Windows](https://github.com/Erik-Fazlla/mnemo/releases/latest)** · [Website](https://erik-fazlla.github.io/mnemo/)
@@ -31,8 +31,12 @@ and both mixed in one sentence. No account, no cloud, no subscription.
   Typed notes (`Ctrl+N`) for when you can't talk. Updates itself, signed.
 
 <p align="center">
-  <img src="docs/img/reminder-dark.png" alt="Dark mode: a memo with a spoken reminder for tomorrow at 09:00" width="49%">
+  <img src="docs/img/reminder-dark.png" alt="A memo with a spoken reminder for tomorrow at 09:00, its waveform player and the Same day strip" width="49%">
   <img src="docs/img/dictionary.png" alt="Settings, Dictionary tab: Obsidian and Tauri, with what Mnemo wrote instead" width="49%">
+</p>
+
+<p align="center">
+  <img src="docs/img/library-light.png" alt="Light mode" width="800">
 </p>
 
 ## Install
