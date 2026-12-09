@@ -97,6 +97,22 @@ if (SHOTS) {
     language: "el",
     engine: "whisper-large-v3-turbo-q8_0-gpu",
   };
+  for (let i = 0; i < memos.length; i++) memos[i] = { ...memos[i], audioPath: "x" };
+  memos.splice(3, 0, {
+    id: "m5",
+    peaks: null,
+    startedAt: now - 7 * h,
+    durationMs: null,
+    status: "done",
+    transcript: "Groceries: oat milk, lemons, coffee beans, the good bread.",
+    language: "en",
+    engine: "typed",
+    error: null,
+    edited: false,
+    audioPath: "",
+    reminder: null,
+    context: null,
+  });
 }
 
 export function installDevMock() {

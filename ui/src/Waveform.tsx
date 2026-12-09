@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { barHeight, resample, seekFraction } from "./waveform";
+import { barHeight, resample, seekFraction } from "./waveMath";
 
 type Props = {
   peaks: number[] | null;

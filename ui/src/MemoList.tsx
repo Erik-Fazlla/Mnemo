@@ -1,0 +1,148 @@
+import type { ReactNode } from "react";
+import { IconBell, IconPencil, IconTrash } from "@tabler/icons-react";
+import type { AppCount, AppStatus, Memo } from "./api";
+import { appName, contextMatches, duration, highlight, preview, reminderLabel, timeLabel, type DayGroup } from "./format";
+import { Waveform } from "./Waveform";
+
+export function MemoList({
+  memos,
+  groups,
+  apps,
+  appFilter,
+  setAppFilter,
+  selectedId,
+  setSelectedId,
+  query,
+  status,
+  modelMissing,
+  onTrash,
+  empty,
+}: {
+  memos: Memo[];
+  groups: DayGroup[];
+  apps: AppCount[];
+  appFilter: string;
+  setAppFilter: (exe: string) => void;
+  selectedId: string | null;
+  setSelectedId: (id: string) => void;
+  query: string;
+  status: AppStatus | null;
+  modelMissing: boolean;
+  onTrash: () => void;
+  empty: ReactNode;
+}) {
+  return (
+    <nav className="list" aria-label="Memos">
+      {(apps.length > 1 || appFilter) && (
+        <div className="list-filter">
+          <select className="select" value={appFilter} onChange={(e) => setAppFilter(e.target.value)} aria-label="Show memos recorded in">
+            <option value="">All apps</option>
+            {appFilter && !apps.some((a) => a.appExe.toLowerCase() === appFilter.toLowerCase()) && (
+              <option value={appFilter}>{appName(appFilter)}</option>
+            )}
+            {apps.map((a) => (
+              <option key={a.appExe} value={a.appExe}>
+                {appName(a.appExe)} ({a.count})
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+      {status && status.queue > 0 && !modelMissing && (
+        <div className="queue-note">
+          <span className="pulse" aria-hidden="true" />
+          Transcribing {status.queue} memo{status.queue > 1 ? "s" : ""}…
+        </div>
+      )}
+      {groups.map((g) => (
+        <section key={g.key}>
+          <h2 className="day label">{g.label}</h2>
+          {g.memos.map((m) => {
+            const selected = m.id === selectedId;
+            return (
+              <button
+                id={`memo-${m.id}`}
+                key={m.id}
+                className={`row ${selected ? "selected" : ""}`}
+                onClick={() => setSelectedId(m.id)}
+              >
+                <div className="row-top">
+                  <span className="time num">{timeLabel(m.startedAt)}</span>
+                  {m.engine !== "typed" && m.durationMs != null && <span className="len num">{duration(m.durationMs)}</span>}
+                  <StatusChip memo={m} />
+                  {m.reminder && !m.reminder.fired && (
+                    <span className="chip amber" title={`Reminder: ${reminderLabel(m.reminder.dueAt)}`}>
+                      <IconBell size={12} aria-hidden="true" />
+                      {reminderLabel(m.reminder.dueAt)}
+                    </span>
+                  )}
+                  {m.context?.appExe && (
+                    <span className="app" title={m.context.windowTitle ?? undefined}>
+                      {appName(m.context.appExe)}
+                    </span>
+                  )}
+                </div>
+                {m.engine === "typed" ? (
+                  <span className="typed-mark">
+                    <IconPencil size={14} aria-hidden="true" /> Note
+                  </span>
+                ) : (
+                  <Waveform peaks={m.peaks} bars={40} height={20} tone={selected ? "accent" : "muted"} className="row-wave" />
+                )}
+                {query.trim() && m.context?.windowTitle && contextMatches(m.context, query) && (
+                  <div className="row-ctx">
+                    in <Highlighted text={m.context.windowTitle} query={query} />
+                  </div>
+                )}
+                <div className="row-text">
+                  {m.transcript ? <Highlighted text={preview(m)} query={query} /> : <span className="muted">{placeholderText(m)}</span>}
+                </div>
+              </button>
+            );
+          })}
+        </section>
+      ))}
+      {!memos.length && empty}
+      <button className="trash-link" onClick={onTrash}>
+        <IconTrash size={14} aria-hidden="true" />
+        Trash
+      </button>
+    </nav>
+  );
+}
+
+export function placeholderText(m: Memo): string {
+  switch (m.status) {
+    case "recording":
+      return "Recording…";
+    case "recorded":
+      return "Waiting to be transcribed";
+    case "transcribing":
+      return "Transcribing…";
+    case "failed":
+      return "Transcription failed";
+    default:
+      return "No speech detected";
+  }
+}
+
+function StatusChip({ memo }: { memo: Memo }) {
+  const map: Partial<Record<Memo["status"], [string, string]>> = {
+    recording: ["chip danger", "Recording"],
+    recorded: ["chip amber", "Queued"],
+    transcribing: ["chip amber", "Transcribing"],
+    failed: ["chip danger", "Failed"],
+  };
+  const c = map[memo.status];
+  if (c) return <span className={c[0]}>{c[1]}</span>;
+  if (memo.edited) return <span className="chip">Edited</span>;
+  return null;
+}
+
+export function Highlighted({ text, query }: { text: string; query: string }) {
+  return (
+    <>
+      {highlight(text, query).map((p, i) => (p.hit ? <mark key={i}>{p.text}</mark> : <span key={i}>{p.text}</span>))}
+    </>
+  );
+}

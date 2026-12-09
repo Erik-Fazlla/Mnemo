@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { barHeight, resample, seekFraction } from "./waveform";
+import { barHeight, resample, seekFraction } from "./waveMath";
 
 describe("resample", () => {
   it("returns exactly n bars", () => {
