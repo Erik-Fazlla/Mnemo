@@ -1,5 +1,11 @@
 import type { RefObject } from "react";
-import { IconPencilPlus, IconSearch, IconSettings, IconX } from "@tabler/icons-react";
+import {
+  IconCalendarWeek,
+  IconPencilPlus,
+  IconSearch,
+  IconSettings,
+  IconX,
+} from "@tabler/icons-react";
 
 export function TopBar({
   query,
@@ -10,6 +16,7 @@ export function TopBar({
   onRecord,
   onNote,
   onSettings,
+  onDigest,
 }: {
   query: string;
   setQuery: (q: string) => void;
@@ -19,6 +26,7 @@ export function TopBar({
   onRecord: () => void;
   onNote: () => void;
   onSettings: () => void;
+  onDigest: () => void;
 }) {
   return (
     <header className="topbar">
@@ -41,14 +49,22 @@ export function TopBar({
           spellCheck={false}
         />
         {query ? (
-          <button className="icon-btn clear" onClick={() => setQuery("")} aria-label="Clear search">
+          <button
+            className="icon-btn clear"
+            onClick={() => setQuery("")}
+            aria-label="Clear search"
+          >
             <IconX size={14} />
           </button>
         ) : (
           <kbd>Ctrl K</kbd>
         )}
       </label>
-      <button className="btn note" onClick={onNote} title="New typed note (Ctrl+N)">
+      <button
+        className="btn note"
+        onClick={onNote}
+        title="New typed note (Ctrl+N)"
+      >
         <IconPencilPlus size={16} aria-hidden="true" />
         Note
       </button>
@@ -60,7 +76,20 @@ export function TopBar({
         <span className="dot" />
         {recording ? "Stop" : "Record"}
       </button>
-      <button className="icon-btn" onClick={onSettings} aria-label="Settings" title="Settings">
+      <button
+        className="icon-btn"
+        onClick={onDigest}
+        aria-label="Your week"
+        title="Your week"
+      >
+        <IconCalendarWeek size={18} />
+      </button>
+      <button
+        className="icon-btn"
+        onClick={onSettings}
+        aria-label="Settings"
+        title="Settings"
+      >
         <IconSettings size={18} />
       </button>
     </header>

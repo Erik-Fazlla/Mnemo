@@ -93,6 +93,9 @@ const SLOTS: [(&str, i64, i64); 3] = [("A week ago", 7, 1), ("A month ago", 30, 
 /// Memos from about a week, a month and a year ago (missing ones are left out).
 #[tauri::command]
 pub fn get_remember(st: State<AppState>) -> CmdResult<Vec<Resurfaced>> {
+    if !lock(&st.settings).remember_this {
+        return Ok(Vec::new());
+    }
     let now = now_ms();
     let mut found = Vec::new();
     {

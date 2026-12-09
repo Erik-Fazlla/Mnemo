@@ -1,6 +1,7 @@
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 
-export type MemoStatus = "recording" | "recorded" | "transcribing" | "done" | "failed" | "cancelled";
+export type MemoStatus =
+  "recording" | "recorded" | "transcribing" | "done" | "failed" | "cancelled";
 
 export interface Memo {
   id: string;
@@ -18,6 +19,33 @@ export interface Memo {
   context: MemoContext | null;
   /** Waveform points 0–255 (64 of them); null while not computed or for typed notes. */
   peaks: number[] | null;
+  /** Search results found by meaning (not by the words typed): similarity 0–1. */
+  similar?: number;
+}
+
+export interface Digest {
+  from: number;
+  to: number;
+  count: number;
+  spokenMs: number;
+  /** Memos per day, Monday first. */
+  days: number[];
+  topics: { word: string; memos: number }[];
+  reminders: Memo[];
+}
+
+export interface Resurfaced {
+  label: string;
+  memo: Memo;
+}
+
+export interface MeaningStatus {
+  supported: boolean;
+  installed: boolean;
+  downloading: boolean;
+  indexed: number;
+  total: number;
+  size: number;
 }
 
 export interface MemoContext {
@@ -38,7 +66,12 @@ export interface BackupSummary {
 }
 
 export interface RestorePreview {
-  backup: { format: number; appVersion: string; createdAt: number; memos: number };
+  backup: {
+    format: number;
+    appVersion: string;
+    createdAt: number;
+    memos: number;
+  };
   currentMemos: number;
 }
 
@@ -64,7 +97,13 @@ export interface AppStatus {
   recording: boolean;
   transcribing: string | null;
   queue: number;
-  model: { selected: ModelInfo; installed: boolean; downloading: boolean; options: ModelInfo[]; gpu: boolean };
+  model: {
+    selected: ModelInfo;
+    installed: boolean;
+    downloading: boolean;
+    options: ModelInfo[];
+    gpu: boolean;
+  };
   hotkey: string;
   dictationHotkey: string;
   dataDir: string;
@@ -93,6 +132,10 @@ export interface Settings {
   chime: boolean;
   checkUpdates: boolean;
   compressAudio: boolean;
+  /** Sunday-evening notification summing up the week. */
+  weeklyDigest: boolean;
+  /** Memos from a week, a month and a year ago above the list. */
+  rememberThis: boolean;
 }
 
 export interface UpdateInfo {
@@ -129,14 +172,22 @@ export interface RecorderEvent {
 
 export const api = {
   list: (app?: string) => invoke<Memo[]>("list_memos", { app: app || null }),
-  search: (query: string, app?: string) => invoke<Memo[]>("search_memos", { query, app: app || null }),
+  search: (query: string, app?: string) =>
+    invoke<Memo[]>("search_memos", { query, app: app || null }),
+  digest: (weekOffset: number) => invoke<Digest>("get_digest", { weekOffset }),
+  remember: () => invoke<Resurfaced[]>("get_remember"),
+  meaningStatus: () => invoke<MeaningStatus>("meaning_status"),
+  downloadMeaning: () => invoke<void>("download_meaning"),
+  removeMeaning: () => invoke<void>("remove_meaning"),
   apps: () => invoke<AppCount[]>("list_apps"),
   backupNow: (path: string) => invoke<BackupSummary>("backup_now", { path }),
-  restoreBackup: (path: string) => invoke<RestorePreview>("restore_backup", { path }),
+  restoreBackup: (path: string) =>
+    invoke<RestorePreview>("restore_backup", { path }),
   confirmRestore: () => invoke<void>("confirm_restore"),
   cancelRestore: () => invoke<void>("cancel_restore"),
   get: (id: string) => invoke<MemoDetail | null>("get_memo", { id }),
-  updateTranscript: (id: string, text: string) => invoke<void>("update_transcript", { id, text }),
+  updateTranscript: (id: string, text: string) =>
+    invoke<void>("update_transcript", { id, text }),
   revertTranscript: (id: string) => invoke<void>("revert_transcript", { id }),
   remove: (id: string) => invoke<void>("delete_memo", { id }),
   restore: (id: string) => invoke<void>("restore_memo", { id }),
@@ -147,15 +198,18 @@ export const api = {
   retry: (id: string) => invoke<void>("retry_memo", { id }),
   retranscribe: (id: string) => invoke<void>("retranscribe_memo", { id }),
   listMics: () => invoke<string[]>("list_mics"),
-  micTestStart: (device: string, boostDb: number) => invoke<void>("mic_test_start", { device, boostDb }),
+  micTestStart: (device: string, boostDb: number) =>
+    invoke<void>("mic_test_start", { device, boostDb }),
   micTestStop: () => invoke<void>("mic_test_stop"),
   toggleRecording: () => invoke<void>("toggle_recording"),
   status: () => invoke<AppStatus>("get_status"),
   settings: () => invoke<Settings>("get_settings"),
-  saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { settings }),
+  saveSettings: (settings: Settings) =>
+    invoke<Settings>("save_settings", { settings }),
   downloadModel: () => invoke<void>("download_model"),
   openDataFolder: () => invoke<void>("open_data_folder"),
-  setReminder: (id: string, dueAt: number | null) => invoke<void>("set_reminder", { id, dueAt }),
+  setReminder: (id: string, dueAt: number | null) =>
+    invoke<void>("set_reminder", { id, dueAt }),
   checkUpdate: () => invoke<UpdateInfo | null>("check_update"),
   installUpdate: () => invoke<void>("install_update"),
 };

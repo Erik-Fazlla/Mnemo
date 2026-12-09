@@ -1,12 +1,25 @@
 import type { ReactNode } from "react";
 import { IconBell, IconPencil, IconTrash } from "@tabler/icons-react";
-import type { AppCount, AppStatus, Memo } from "./api";
-import { appName, contextMatches, duration, highlight, preview, reminderLabel, timeLabel, type DayGroup } from "./format";
+import type { AppCount, AppStatus, Memo, Resurfaced } from "./api";
+import { RememberStrip } from "./Resurface";
+import {
+  appName,
+  contextMatches,
+  dayLabel,
+  duration,
+  highlight,
+  preview,
+  reminderLabel,
+  timeLabel,
+  type DayGroup,
+} from "./format";
 import { Waveform } from "./Waveform";
 
 export function MemoList({
   memos,
   groups,
+  similar,
+  remember,
   apps,
   appFilter,
   setAppFilter,
@@ -20,6 +33,8 @@ export function MemoList({
 }: {
   memos: Memo[];
   groups: DayGroup[];
+  similar: Memo[];
+  remember: Resurfaced[];
   apps: AppCount[];
   appFilter: string;
   setAppFilter: (exe: string) => void;
@@ -31,15 +46,84 @@ export function MemoList({
   onTrash: () => void;
   empty: ReactNode;
 }) {
+  const row = (m: Memo) => {
+    const selected = m.id === selectedId;
+    return (
+      <button
+        id={`memo-${m.id}`}
+        key={m.id}
+        className={`row ${selected ? "selected" : ""}`}
+        onClick={() => setSelectedId(m.id)}
+      >
+        <div className="row-top">
+          <span className="time num">
+            {m.similar != null && `${dayLabel(m.startedAt)} `}
+            {timeLabel(m.startedAt)}
+          </span>
+          {m.engine !== "typed" && m.durationMs != null && (
+            <span className="len num">{duration(m.durationMs)}</span>
+          )}
+          <StatusChip memo={m} />
+          {m.reminder && !m.reminder.fired && (
+            <span
+              className="chip amber"
+              title={`Reminder: ${reminderLabel(m.reminder.dueAt)}`}
+            >
+              <IconBell size={12} aria-hidden="true" />
+              {reminderLabel(m.reminder.dueAt)}
+            </span>
+          )}
+          {m.context?.appExe && (
+            <span className="app" title={m.context.windowTitle ?? undefined}>
+              {appName(m.context.appExe)}
+            </span>
+          )}
+        </div>
+        {m.engine === "typed" ? (
+          <span className="typed-mark">
+            <IconPencil size={14} aria-hidden="true" /> Note
+          </span>
+        ) : (
+          <Waveform
+            peaks={m.peaks}
+            bars={40}
+            height={20}
+            tone={selected ? "accent" : "muted"}
+            className="row-wave"
+          />
+        )}
+        {query.trim() &&
+          m.context?.windowTitle &&
+          contextMatches(m.context, query) && (
+            <div className="row-ctx">
+              in <Highlighted text={m.context.windowTitle} query={query} />
+            </div>
+          )}
+        <div className="row-text">
+          {m.transcript ? (
+            <Highlighted text={preview(m)} query={query} />
+          ) : (
+            <span className="muted">{placeholderText(m)}</span>
+          )}
+        </div>
+      </button>
+    );
+  };
   return (
     <nav className="list" aria-label="Memos">
       {(apps.length > 1 || appFilter) && (
         <div className="list-filter">
-          <select className="select" value={appFilter} onChange={(e) => setAppFilter(e.target.value)} aria-label="Show memos recorded in">
+          <select
+            className="select"
+            value={appFilter}
+            onChange={(e) => setAppFilter(e.target.value)}
+            aria-label="Show memos recorded in"
+          >
             <option value="">All apps</option>
-            {appFilter && !apps.some((a) => a.appExe.toLowerCase() === appFilter.toLowerCase()) && (
-              <option value={appFilter}>{appName(appFilter)}</option>
-            )}
+            {appFilter &&
+              !apps.some(
+                (a) => a.appExe.toLowerCase() === appFilter.toLowerCase(),
+              ) && <option value={appFilter}>{appName(appFilter)}</option>}
             {apps.map((a) => (
               <option key={a.appExe} value={a.appExe}>
                 {appName(a.appExe)} ({a.count})
@@ -47,6 +131,9 @@ export function MemoList({
             ))}
           </select>
         </div>
+      )}
+      {!query.trim() && !appFilter && (
+        <RememberStrip items={remember} onOpen={setSelectedId} />
       )}
       {status && status.queue > 0 && !modelMissing && (
         <div className="queue-note">
@@ -57,51 +144,20 @@ export function MemoList({
       {groups.map((g) => (
         <section key={g.key}>
           <h2 className="day label">{g.label}</h2>
-          {g.memos.map((m) => {
-            const selected = m.id === selectedId;
-            return (
-              <button
-                id={`memo-${m.id}`}
-                key={m.id}
-                className={`row ${selected ? "selected" : ""}`}
-                onClick={() => setSelectedId(m.id)}
-              >
-                <div className="row-top">
-                  <span className="time num">{timeLabel(m.startedAt)}</span>
-                  {m.engine !== "typed" && m.durationMs != null && <span className="len num">{duration(m.durationMs)}</span>}
-                  <StatusChip memo={m} />
-                  {m.reminder && !m.reminder.fired && (
-                    <span className="chip amber" title={`Reminder: ${reminderLabel(m.reminder.dueAt)}`}>
-                      <IconBell size={12} aria-hidden="true" />
-                      {reminderLabel(m.reminder.dueAt)}
-                    </span>
-                  )}
-                  {m.context?.appExe && (
-                    <span className="app" title={m.context.windowTitle ?? undefined}>
-                      {appName(m.context.appExe)}
-                    </span>
-                  )}
-                </div>
-                {m.engine === "typed" ? (
-                  <span className="typed-mark">
-                    <IconPencil size={14} aria-hidden="true" /> Note
-                  </span>
-                ) : (
-                  <Waveform peaks={m.peaks} bars={40} height={20} tone={selected ? "accent" : "muted"} className="row-wave" />
-                )}
-                {query.trim() && m.context?.windowTitle && contextMatches(m.context, query) && (
-                  <div className="row-ctx">
-                    in <Highlighted text={m.context.windowTitle} query={query} />
-                  </div>
-                )}
-                <div className="row-text">
-                  {m.transcript ? <Highlighted text={preview(m)} query={query} /> : <span className="muted">{placeholderText(m)}</span>}
-                </div>
-              </button>
-            );
-          })}
+          {g.memos.map((m) => row(m))}
         </section>
       ))}
+      {similar.length > 0 && (
+        <section>
+          <h2
+            className="day label"
+            title="Memos about the same thing, in other words or another language"
+          >
+            Similar in meaning
+          </h2>
+          {similar.map((m) => row(m))}
+        </section>
+      )}
       {!memos.length && empty}
       <button className="trash-link" onClick={onTrash}>
         <IconTrash size={14} aria-hidden="true" />
@@ -142,7 +198,9 @@ function StatusChip({ memo }: { memo: Memo }) {
 export function Highlighted({ text, query }: { text: string; query: string }) {
   return (
     <>
-      {highlight(text, query).map((p, i) => (p.hit ? <mark key={i}>{p.text}</mark> : <span key={i}>{p.text}</span>))}
+      {highlight(text, query).map((p, i) =>
+        p.hit ? <mark key={i}>{p.text}</mark> : <span key={i}>{p.text}</span>,
+      )}
     </>
   );
 }

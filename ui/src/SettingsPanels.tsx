@@ -1,15 +1,29 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { IconBook, IconPlayerStopFilled, IconMicrophone, IconPlus, IconTrash, IconX } from "@tabler/icons-react";
-import { api, type DictWord, type Settings } from "./api";
-import { levelVerdict } from "./format";
+import {
+  IconBook,
+  IconPlayerStopFilled,
+  IconMicrophone,
+  IconPlus,
+  IconTrash,
+  IconX,
+} from "@tabler/icons-react";
+import {
+  api,
+  type DictWord,
+  type MeaningStatus,
+  type ModelProgress,
+  type Settings,
+} from "./api";
+import { bytes, levelVerdict } from "./format";
 import { Waveform } from "./Waveform";
 
 type Set = <K extends keyof Settings>(k: K, v: Settings[K]) => void;
 
 const HISTORY = 32;
 /** Same scaling as the recording overlay, so both show speech the same way. */
-const toBar = (rms: number) => Math.min(255, Math.round(Math.sqrt(rms * 6) * 255));
+const toBar = (rms: number) =>
+  Math.min(255, Math.round(Math.sqrt(rms * 6) * 255));
 
 /** Microphone choice, boost and a live waveform (nothing is recorded or saved). */
 export function MicPanel({ s, set }: { s: Settings; set: Set }) {
@@ -21,7 +35,10 @@ export function MicPanel({ s, set }: { s: Settings; set: Set }) {
   const loudRef = useRef(0);
 
   useEffect(() => {
-    api.listMics().then(setMics).catch(() => setMics([]));
+    api
+      .listMics()
+      .then(setMics)
+      .catch(() => setMics([]));
     const un = listen<number>("mic-level", (e) => {
       setHistory((h) => [...h.slice(1), toBar(e.payload)]);
       if (e.payload > loudRef.current) {
@@ -65,14 +82,22 @@ export function MicPanel({ s, set }: { s: Settings; set: Set }) {
         <h3 className="label">Input</h3>
         <label className="field">
           <span>Microphone</span>
-          <select className="select" value={s.micDevice} onChange={(e) => set("micDevice", e.target.value)}>
-            <option value="">Windows default{mics && mics[0] ? ` (${mics[0]})` : ""}</option>
+          <select
+            className="select"
+            value={s.micDevice}
+            onChange={(e) => set("micDevice", e.target.value)}
+          >
+            <option value="">
+              Windows default{mics && mics[0] ? ` (${mics[0]})` : ""}
+            </option>
             {mics?.map((m) => (
               <option key={m} value={m}>
                 {m}
               </option>
             ))}
-            {s.micDevice && mics && !mics.includes(s.micDevice) && <option value={s.micDevice}>{s.micDevice} (not connected)</option>}
+            {s.micDevice && mics && !mics.includes(s.micDevice) && (
+              <option value={s.micDevice}>{s.micDevice} (not connected)</option>
+            )}
           </select>
         </label>
         <label className="field">
@@ -93,24 +118,54 @@ export function MicPanel({ s, set }: { s: Settings; set: Set }) {
             onChange={(e) => set("micBoostDb", Number(e.target.value))}
             aria-label="Microphone boost in decibels"
           />
-          <small>Raise it if your microphone is quiet. Mnemo also evens out quiet recordings, so this mainly helps very weak mics.</small>
+          <small>
+            Raise it if your microphone is quiet. Mnemo also evens out quiet
+            recordings, so this mainly helps very weak mics.
+          </small>
         </label>
       </section>
 
       <section className="group card">
         <div className="group-head">
           <h3 className="label">Test</h3>
-          <button className={`btn ${testing ? "" : "primary"}`} onClick={toggle}>
-            {testing ? <IconPlayerStopFilled size={14} aria-hidden="true" /> : <IconMicrophone size={16} aria-hidden="true" />}
+          <button
+            className={`btn ${testing ? "" : "primary"}`}
+            onClick={toggle}
+          >
+            {testing ? (
+              <IconPlayerStopFilled size={14} aria-hidden="true" />
+            ) : (
+              <IconMicrophone size={16} aria-hidden="true" />
+            )}
             {testing ? "Stop test" : "Test microphone"}
           </button>
         </div>
         <div className="mic-wave">
-          <div className="good-band" aria-hidden="true" title="Good speaking level" />
-          <Waveform peaks={testing ? history : null} bars={HISTORY} height={56} tone={testing && loudest > 0 && verdict.tone === "bad" ? "amber" : "accent"} />
+          <div
+            className="good-band"
+            aria-hidden="true"
+            title="Good speaking level"
+          />
+          <Waveform
+            peaks={testing ? history : null}
+            bars={HISTORY}
+            height={56}
+            tone={
+              testing && loudest > 0 && verdict.tone === "bad"
+                ? "amber"
+                : "accent"
+            }
+          />
         </div>
-        <p className={`mic-verdict ${testing && loudest > 0 ? verdict.tone : ""}`} aria-live="polite">
-          {!testing ? "Press Test microphone and talk. Nothing is recorded." : loudest > 0 ? verdict.text : "Say a sentence in your normal voice…"}
+        <p
+          className={`mic-verdict ${testing && loudest > 0 ? verdict.tone : ""}`}
+          aria-live="polite"
+        >
+          {!testing
+            ? "Press Test microphone and talk. Nothing is recorded."
+            : loudest > 0
+              ? verdict.text
+              : "Say a sentence in your normal voice…"}
         </p>
         {error && <small className="form-error">{error}</small>}
       </section>
@@ -125,10 +180,20 @@ const splitHeard = (v: string) =>
     .filter(Boolean);
 
 /** One word: its misheard forms as removable chips, plus an inline field to add another. */
-function WordRow({ d, onChange, onRemove }: { d: DictWord; onChange: (d: DictWord) => void; onRemove: () => void }) {
+function WordRow({
+  d,
+  onChange,
+  onRemove,
+}: {
+  d: DictWord;
+  onChange: (d: DictWord) => void;
+  onRemove: () => void;
+}) {
   const [draft, setDraft] = useState("");
   const addHeard = () => {
-    const h = splitHeard(draft).filter((x) => !d.heard.some((y) => y.toLowerCase() === x.toLowerCase()));
+    const h = splitHeard(draft).filter(
+      (x) => !d.heard.some((y) => y.toLowerCase() === x.toLowerCase()),
+    );
     if (h.length) onChange({ ...d, heard: [...d.heard, ...h] });
     setDraft("");
   };
@@ -139,7 +204,13 @@ function WordRow({ d, onChange, onRemove }: { d: DictWord; onChange: (d: DictWor
         {d.heard.map((h) => (
           <span key={h} className="chip">
             {h}
-            <button className="chip-x" onClick={() => onChange({ ...d, heard: d.heard.filter((x) => x !== h) })} aria-label={`Stop fixing ${h}`}>
+            <button
+              className="chip-x"
+              onClick={() =>
+                onChange({ ...d, heard: d.heard.filter((x) => x !== h) })
+              }
+              aria-label={`Stop fixing ${h}`}
+            >
               <IconX size={11} />
             </button>
           </span>
@@ -159,7 +230,12 @@ function WordRow({ d, onChange, onRemove }: { d: DictWord; onChange: (d: DictWor
           aria-label={`What Mnemo wrote instead of ${d.word}`}
         />
       </div>
-      <button className="icon-btn danger" onClick={onRemove} aria-label={`Remove ${d.word}`} title="Remove">
+      <button
+        className="icon-btn danger"
+        onClick={onRemove}
+        aria-label={`Remove ${d.word}`}
+        title="Remove"
+      >
         <IconTrash size={16} />
       </button>
     </li>
@@ -191,8 +267,10 @@ export function DictionaryPanel({ s, set }: { s: Settings; set: Set }) {
   return (
     <>
       <p className="panel-intro">
-        Names, products and made-up words Mnemo doesn't know, like <em>Obsidian</em> or <em>Tauri</em>. Mnemo listens for
-        them, and if you add what it wrote instead (for example <em>Oxideon</em>), it fixes that in every new memo.
+        Names, products and made-up words Mnemo doesn't know, like{" "}
+        <em>Obsidian</em> or <em>Tauri</em>. Mnemo listens for them, and if you
+        add what it wrote instead (for example <em>Oxideon</em>), it fixes that
+        in every new memo.
       </p>
       <div className="dict-add card">
         <input
@@ -221,7 +299,8 @@ export function DictionaryPanel({ s, set }: { s: Settings; set: Set }) {
         <div className="dict-empty card">
           <IconBook size={20} aria-hidden="true" />
           <p>
-            Add names and made-up words, like <em>Obsidian</em>. If Mnemo writes something else, add that too.
+            Add names and made-up words, like <em>Obsidian</em>. If Mnemo writes
+            something else, add that too.
           </p>
         </div>
       ) : (
@@ -236,7 +315,111 @@ export function DictionaryPanel({ s, set }: { s: Settings; set: Set }) {
           ))}
         </ul>
       )}
-      <small className="help">Changes apply to new memos. To fix an older one, open it and click Transcribe again.</small>
+      <small className="help">
+        Changes apply to new memos. To fix an older one, open it and click
+        Transcribe again.
+      </small>
     </>
+  );
+}
+
+const MEANING_MODEL_BYTES = 118_054_609;
+const MEANING_TOTAL_BYTES = 135_137_522;
+
+/** Optional "search by meaning" model: download, indexing progress, remove. */
+export function MeaningPanel() {
+  const [m, setM] = useState<MeaningStatus | null>(null);
+  const [progress, setProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
+  const [error, setError] = useState("");
+  const load = useCallback(
+    () =>
+      api
+        .meaningStatus()
+        .then(setM)
+        .catch((e) => setError(String(e))),
+    [],
+  );
+  useEffect(() => {
+    load();
+    const subs = [
+      listen("meaning-progress", () => load()),
+      listen<ModelProgress>("model-progress", (e) => {
+        if (!e.payload.id.startsWith("meaning-")) return;
+        // Two files, shown as one download: the model, then the small tokenizer.
+        const before =
+          e.payload.id === "meaning-tokenizer" ? MEANING_MODEL_BYTES : 0;
+        if (e.payload.state === "downloading")
+          setProgress({
+            done: before + e.payload.downloaded,
+            total: MEANING_TOTAL_BYTES,
+          });
+        if (e.payload.state === "error")
+          setError(`Download failed: ${e.payload.error}`);
+        if (e.payload.state === "ready") load();
+      }),
+    ];
+    return () => subs.forEach((p) => p.then((un) => un()));
+  }, [load]);
+  if (!m) return null;
+  return (
+    <section className="group card">
+      <h3 className="label">Search by meaning</h3>
+      <p className="help">
+        Finds memos about the same thing in other words or the other language:
+        “pricing” finds “πόσα να χρεώσω”. A small model ({bytes(m.size)}) that
+        runs on this PC; nothing is sent anywhere.
+      </p>
+      {!m.supported ? (
+        <small className="help">
+          This PC's processor can't run the model (it needs AVX2). Search works
+          as before.
+        </small>
+      ) : m.installed ? (
+        <div className="folder-row">
+          <small className="help num">
+            {m.indexed >= m.total
+              ? `On. All ${m.total} memos are searchable by meaning.`
+              : `On. Reading memos: ${m.indexed} of ${m.total}…`}
+          </small>
+          <span className="spacer" />
+          <button
+            className="btn"
+            onClick={() =>
+              api
+                .removeMeaning()
+                .then(load)
+                .catch((e) => setError(String(e)))
+            }
+          >
+            Remove
+          </button>
+        </div>
+      ) : (
+        <div className="folder-row">
+          <button
+            className="btn primary"
+            disabled={m.downloading}
+            onClick={() => {
+              setError("");
+              api
+                .downloadMeaning()
+                .then(load)
+                .catch((e) => setError(String(e)));
+            }}
+          >
+            {m.downloading ? "Downloading…" : `Download (${bytes(m.size)})`}
+          </button>
+          {m.downloading && progress && progress.total > 0 && (
+            <small className="help num">
+              {Math.round((progress.done / progress.total) * 100)}%
+            </small>
+          )}
+        </div>
+      )}
+      {error && <small className="help">{error}</small>}
+    </section>
   );
 }

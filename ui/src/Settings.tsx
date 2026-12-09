@@ -2,13 +2,24 @@ import { useEffect, useState } from "react";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { open, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
-import { api, type AppStatus, type RestorePreview, type Settings, type UpdateInfo } from "./api";
+import {
+  api,
+  type AppStatus,
+  type RestorePreview,
+  type Settings,
+  type UpdateInfo,
+} from "./api";
 import { bytes, fullDate } from "./format";
 import { sameHotkey } from "./hotkey";
 import { HotkeyField } from "./HotkeyField";
-import { DictionaryPanel, MicPanel } from "./SettingsPanels";
+import { DictionaryPanel, MeaningPanel, MicPanel } from "./SettingsPanels";
 import type { ReactNode } from "react";
-import { IconAdjustments, IconBook, IconDatabase, IconMicrophone } from "@tabler/icons-react";
+import {
+  IconAdjustments,
+  IconBook,
+  IconDatabase,
+  IconMicrophone,
+} from "@tabler/icons-react";
 
 const TABS = [
   ["general", "General"],
@@ -30,14 +41,29 @@ const MODEL_NAMES: Record<string, [string, string]> = {
 };
 
 /** A labelled on/off row with a switch. */
-function Toggle({ title, help, checked, onChange }: { title: string; help?: string; checked: boolean; onChange: (v: boolean) => void }) {
+function Toggle({
+  title,
+  help,
+  checked,
+  onChange,
+}: {
+  title: string;
+  help?: string;
+  checked: boolean;
+  onChange: (v: boolean) => void;
+}) {
   return (
     <label className="setting-row">
       <span>
         {title}
         {help && <small>{help}</small>}
       </span>
-      <input type="checkbox" className="switch" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <input
+        type="checkbox"
+        className="switch"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+      />
     </label>
   );
 }
@@ -60,7 +86,9 @@ export function SettingsDialog({
   const [busy, setBusy] = useState(false);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
   const [version, setVersion] = useState("");
-  const [update, setUpdate] = useState<UpdateInfo | null | undefined>(undefined);
+  const [update, setUpdate] = useState<UpdateInfo | null | undefined>(
+    undefined,
+  );
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [updating, setUpdating] = useState(false);
   const [backupBusy, setBackupBusy] = useState(false);
@@ -70,8 +98,12 @@ export function SettingsDialog({
 
   useEffect(() => {
     api.settings().then(setS);
-    isEnabled().then((v) => setAutostart(!!v)).catch(() => setAutostart(false));
-    getVersion().then(setVersion).catch(() => setVersion(""));
+    isEnabled()
+      .then((v) => setAutostart(!!v))
+      .catch(() => setAutostart(false));
+    getVersion()
+      .then(setVersion)
+      .catch(() => setVersion(""));
   }, []);
 
   useEffect(() => {
@@ -83,7 +115,8 @@ export function SettingsDialog({
   }, [capturing, onClose]);
 
   if (!s) return null;
-  const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS({ ...s, [k]: v });
+  const set = <K extends keyof Settings>(k: K, v: Settings[K]) =>
+    setS({ ...s, [k]: v });
 
   const checkNow = async () => {
     setUpdating(true);
@@ -101,7 +134,9 @@ export function SettingsDialog({
 
   const installNow = async () => {
     setUpdating(true);
-    setUpdateMsg("Downloading the update… Mnemo restarts when it is installed.");
+    setUpdateMsg(
+      "Downloading the update… Mnemo restarts when it is installed.",
+    );
     try {
       await api.installUpdate();
     } catch (e) {
@@ -122,7 +157,9 @@ export function SettingsDialog({
     setBackupMsg("Backing up…");
     try {
       const r = await api.backupNow(path);
-      setBackupMsg(`Saved ${r.memos} memos and ${r.recordings} recordings (${bytes(r.bytes)}) to ${r.path}`);
+      setBackupMsg(
+        `Saved ${r.memos} memos and ${r.recordings} recordings (${bytes(r.bytes)}) to ${r.path}`,
+      );
     } catch (e) {
       setBackupMsg(String(e));
     } finally {
@@ -174,7 +211,8 @@ export function SettingsDialog({
       const on = await isEnabled().catch(() => false);
       if (autostart && !on) await enable();
       if (!autostart && on) await disable();
-      if (status && s.model !== status.model.selected.id) await api.downloadModel();
+      if (status && s.model !== status.model.selected.id)
+        await api.downloadModel();
       onSaved();
     } catch (e) {
       setError(String(e));
@@ -184,15 +222,36 @@ export function SettingsDialog({
   };
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
-        <nav className="settings-nav" role="tablist" aria-orientation="vertical" aria-label="Settings sections">
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <div
+        className="modal settings"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-title"
+      >
+        <nav
+          className="settings-nav"
+          role="tablist"
+          aria-orientation="vertical"
+          aria-label="Settings sections"
+        >
           <h2 id="settings-title">Settings</h2>
           {TABS.map(([id, label]) => (
-            <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? "on" : ""} onClick={() => setTab(id)}>
+            <button
+              key={id}
+              role="tab"
+              aria-selected={tab === id}
+              className={tab === id ? "on" : ""}
+              onClick={() => setTab(id)}
+            >
               {TAB_ICONS[id]}
               <span>{label}</span>
-              {id === "dictionary" && s.dictionary.length > 0 && <span className="chip">{s.dictionary.length}</span>}
+              {id === "dictionary" && s.dictionary.length > 0 && (
+                <span className="chip">{s.dictionary.length}</span>
+              )}
             </button>
           ))}
         </nav>
@@ -207,10 +266,15 @@ export function SettingsDialog({
                   value={s.hotkey}
                   onChange={(h) => set("hotkey", h)}
                   onCapturing={setCapturing}
-                  validate={(h) => (sameHotkey(h, s.dictationHotkey) ? "That's the dictation hotkey. Pick another one." : null)}
+                  validate={(h) =>
+                    sameHotkey(h, s.dictationHotkey)
+                      ? "That's the dictation hotkey. Pick another one."
+                      : null
+                  }
                 >
-                  Hold it while you talk, or tap to start and tap again to stop. Esc cancels a recording. Mouse side
-                  buttons and the middle button work too; click here, then press one.
+                  Hold it while you talk, or tap to start and tap again to stop.
+                  Esc cancels a recording. Mouse side buttons and the middle
+                  button work too; click here, then press one.
                 </HotkeyField>
                 <HotkeyField
                   label="Dictation hotkey"
@@ -218,10 +282,15 @@ export function SettingsDialog({
                   onChange={(h) => set("dictationHotkey", h)}
                   onCapturing={setCapturing}
                   onClear={() => set("dictationHotkey", "")}
-                  validate={(h) => (sameHotkey(h, s.hotkey) ? "That's the record hotkey. Pick another one." : null)}
+                  validate={(h) =>
+                    sameHotkey(h, s.hotkey)
+                      ? "That's the record hotkey. Pick another one."
+                      : null
+                  }
                 >
-                  Types what you say into the app you're in (a chat, an email, your editor) instead of saving a memo.
-                  Hold or tap it the same way.
+                  Types what you say into the app you're in (a chat, an email,
+                  your editor) instead of saving a memo. Hold or tap it the same
+                  way.
                 </HotkeyField>
                 <Toggle
                   title="Also save dictations"
@@ -229,7 +298,12 @@ export function SettingsDialog({
                   checked={s.dictationSave}
                   onChange={(v) => set("dictationSave", v)}
                 />
-                <Toggle title="Start and stop sound" help="A short chime when recording starts and stops." checked={s.chime} onChange={(v) => set("chime", v)} />
+                <Toggle
+                  title="Start and stop sound"
+                  help="A short chime when recording starts and stops."
+                  checked={s.chime}
+                  onChange={(v) => set("chime", v)}
+                />
                 <Toggle
                   title="Remember where I was"
                   help="Saves the app and window you were in when you recorded."
@@ -239,11 +313,35 @@ export function SettingsDialog({
               </section>
 
               <section className="group card">
+                <h3 className="label">Looking back</h3>
+                <Toggle
+                  title="Remember this?"
+                  help="Shows a memo from about a week, a month and a year ago above your list."
+                  checked={s.rememberThis}
+                  onChange={(v) => set("rememberThis", v)}
+                />
+                <Toggle
+                  title="Weekly summary notification"
+                  help="On Sunday evening: how many memos, the main topics and reminders. The full summary is under the calendar button."
+                  checked={s.weeklyDigest}
+                  onChange={(v) => set("weeklyDigest", v)}
+                />
+              </section>
+
+              <section className="group card">
                 <h3 className="label">Language and model</h3>
                 <label className="field">
                   <span>Language</span>
-                  <select className="select" value={s.language} onChange={(e) => set("language", e.target.value as Settings["language"])}>
-                    <option value="auto">Automatic (Greek, English or mixed)</option>
+                  <select
+                    className="select"
+                    value={s.language}
+                    onChange={(e) =>
+                      set("language", e.target.value as Settings["language"])
+                    }
+                  >
+                    <option value="auto">
+                      Automatic (Greek, English or mixed)
+                    </option>
                     <option value="el">Always Greek</option>
                     <option value="en">Always English</option>
                   </select>
@@ -251,12 +349,25 @@ export function SettingsDialog({
                 </label>
                 <div className="field">
                   <span>Speech model</span>
-                  <div className="model-cards" role="radiogroup" aria-label="Speech model">
+                  <div
+                    className="model-cards"
+                    role="radiogroup"
+                    aria-label="Speech model"
+                  >
                     {status?.model.options.map((o) => {
                       const [name, note] = MODEL_NAMES[o.id] ?? [o.label, ""];
                       return (
-                        <label key={o.id} className={`model-card card ${s.model === o.id ? "on" : ""}`}>
-                          <input type="radio" name="model" value={o.id} checked={s.model === o.id} onChange={() => set("model", o.id)} />
+                        <label
+                          key={o.id}
+                          className={`model-card card ${s.model === o.id ? "on" : ""}`}
+                        >
+                          <input
+                            type="radio"
+                            name="model"
+                            value={o.id}
+                            checked={s.model === o.id}
+                            onChange={() => set("model", o.id)}
+                          />
                           <strong>{name}</strong>
                           <span className="num size">{bytes(o.size)}</span>
                           {note && <small>{note}</small>}
@@ -265,17 +376,25 @@ export function SettingsDialog({
                     })}
                   </div>
                   <small>
-                    All three are the same Whisper model stored at different precision; in tests on real Greek and English
-                    memos the recommended one was as accurate as full precision.{" "}
-                    {status?.model.gpu ? "Runs on your NVIDIA GPU." : "Runs on the CPU."} Changing it downloads the new
-                    model.
+                    All three are the same Whisper model stored at different
+                    precision; in tests on real Greek and English memos the
+                    recommended one was as accurate as full precision.{" "}
+                    {status?.model.gpu
+                      ? "Runs on your NVIDIA GPU."
+                      : "Runs on the CPU."}{" "}
+                    Changing it downloads the new model.
                   </small>
                 </div>
               </section>
 
               <section className="group card">
                 <h3 className="label">Startup</h3>
-                <Toggle title="Start with Windows" help="Quietly, in the tray." checked={autostart} onChange={setAutostart} />
+                <Toggle
+                  title="Start with Windows"
+                  help="Quietly, in the tray."
+                  checked={autostart}
+                  onChange={setAutostart}
+                />
               </section>
             </>
           )}
@@ -298,23 +417,36 @@ export function SettingsDialog({
                   <button
                     className="btn"
                     onClick={async () => {
-                      const dir = await open({ directory: true, multiple: false, title: "Export notes to…" });
+                      const dir = await open({
+                        directory: true,
+                        multiple: false,
+                        title: "Export notes to…",
+                      });
                       if (typeof dir === "string") set("exportFolder", dir);
                     }}
                   >
                     Choose…
                   </button>
                   {s.exportFolder && (
-                    <button className="btn" onClick={() => set("exportFolder", "")} title="Turn export off">
+                    <button
+                      className="btn"
+                      onClick={() => set("exportFolder", "")}
+                      title="Turn export off"
+                    >
                       Off
                     </button>
                   )}
                 </div>
                 <small className="help">
-                  One note per memo, with date, length, the app you were in and the transcript. Notes you edit in Obsidian
-                  are never overwritten.
+                  One note per memo, with date, length, the app you were in and
+                  the transcript. Notes you edit in Obsidian are never
+                  overwritten.
                 </small>
-                <Toggle title="Keep notes updated automatically" checked={s.exportAuto} onChange={(v) => set("exportAuto", v)} />
+                <Toggle
+                  title="Keep notes updated automatically"
+                  checked={s.exportAuto}
+                  onChange={(v) => set("exportAuto", v)}
+                />
                 <Toggle
                   title="Copy the audio into the folder"
                   help={`Embeds it in the note, about ${s.compressAudio ? "0.2" : "2"} MB per minute.`}
@@ -333,7 +465,9 @@ export function SettingsDialog({
                         const r = await api.exportAll();
                         setExportMsg(
                           `Exported ${r.written + r.unchanged} notes` +
-                            (r.keptUserEdits ? `, left ${r.keptUserEdits} you edited` : "") +
+                            (r.keptUserEdits
+                              ? `, left ${r.keptUserEdits} you edited`
+                              : "") +
                             (r.failed ? `, ${r.failed} failed (see log)` : "") +
                             ".",
                         );
@@ -350,6 +484,8 @@ export function SettingsDialog({
                 </div>
               </section>
 
+              <MeaningPanel />
+
               <section className="group card">
                 <h3 className="label">Recordings and backup</h3>
                 <Toggle
@@ -359,41 +495,69 @@ export function SettingsDialog({
                   onChange={(v) => set("compressAudio", v)}
                 />
                 <div className="folder-row">
-                  <button className="btn" onClick={backupNow} disabled={backupBusy || !!restore}>
+                  <button
+                    className="btn"
+                    onClick={backupNow}
+                    disabled={backupBusy || !!restore}
+                  >
                     Back up now…
                   </button>
-                  <button className="btn" onClick={pickRestore} disabled={backupBusy || !!restore}>
+                  <button
+                    className="btn"
+                    onClick={pickRestore}
+                    disabled={backupBusy || !!restore}
+                  >
                     Restore from backup…
                   </button>
                 </div>
                 <small className="help">
-                  A backup is one .zip file with all memos, recordings and settings. Keep it on a USB stick or in cloud
-                  storage. Speech models are not included; they download again.
+                  A backup is one .zip file with all memos, recordings and
+                  settings. Keep it on a USB stick or in cloud storage. Speech
+                  models are not included; they download again.
                 </small>
                 {restore && (
                   <div className="confirm" role="alert">
                     <p>
                       <strong>
-                        Restore the backup from {fullDate(restore.backup.createdAt)} ({restore.backup.memos} memos)?
+                        Restore the backup from{" "}
+                        {fullDate(restore.backup.createdAt)} (
+                        {restore.backup.memos} memos)?
                       </strong>{" "}
-                      It replaces your current {restore.currentMemos} memos, recordings and settings. They are not deleted:
-                      Mnemo keeps them in the <em>before-restore</em> folder inside its data folder. Mnemo restarts.
+                      It replaces your current {restore.currentMemos} memos,
+                      recordings and settings. They are not deleted: Mnemo keeps
+                      them in the <em>before-restore</em> folder inside its data
+                      folder. Mnemo restarts.
                     </p>
                     <div className="folder-row">
-                      <button className="btn primary" onClick={confirmRestore} disabled={backupBusy}>
+                      <button
+                        className="btn primary"
+                        onClick={confirmRestore}
+                        disabled={backupBusy}
+                      >
                         Restore and restart
                       </button>
-                      <button className="btn" onClick={cancelRestore} disabled={backupBusy}>
+                      <button
+                        className="btn"
+                        onClick={cancelRestore}
+                        disabled={backupBusy}
+                      >
                         Cancel
                       </button>
                     </div>
                   </div>
                 )}
-                {backupMsg && <small className="help backup-msg">{backupMsg}</small>}
+                {backupMsg && (
+                  <small className="help backup-msg">{backupMsg}</small>
+                )}
               </section>
 
               <section className="group card">
-                <h3 className="label">Updates{version && <span className="version"> · you have Mnemo {version}</span>}</h3>
+                <h3 className="label">
+                  Updates
+                  {version && (
+                    <span className="version"> · you have Mnemo {version}</span>
+                  )}
+                </h3>
                 <Toggle
                   title="Check for new versions"
                   help="Fetches a small file from GitHub; nothing about your memos is sent."
@@ -402,11 +566,19 @@ export function SettingsDialog({
                 />
                 <div className="folder-row">
                   {update ? (
-                    <button className="btn primary" onClick={installNow} disabled={updating}>
+                    <button
+                      className="btn primary"
+                      onClick={installNow}
+                      disabled={updating}
+                    >
                       Install Mnemo {update.version} and restart
                     </button>
                   ) : (
-                    <button className="btn" onClick={checkNow} disabled={updating}>
+                    <button
+                      className="btn"
+                      onClick={checkNow}
+                      disabled={updating}
+                    >
                       {updating ? "Checking…" : "Check for updates now"}
                     </button>
                   )}

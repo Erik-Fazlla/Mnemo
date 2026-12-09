@@ -12,7 +12,13 @@ const SHOTS = params.has("shots");
 
 const h = 3_600_000;
 const wave = (seed: number, n = 64): number[] =>
-  Array.from({ length: n }, (_, i) => Math.round(70 + 150 * Math.abs(Math.sin(i * 0.37 + seed) * Math.cos(i * 0.11 + seed * 2))));
+  Array.from({ length: n }, (_, i) =>
+    Math.round(
+      70 +
+        150 *
+          Math.abs(Math.sin(i * 0.37 + seed) * Math.cos(i * 0.11 + seed * 2)),
+    ),
+  );
 const now = Date.now();
 const memos: Memo[] = [
   {
@@ -44,7 +50,10 @@ const memos: Memo[] = [
     edited: false,
     audioPath: "",
     reminder: null,
-    context: { appExe: "chrome.exe", windowTitle: "Dashboard ideas - YouTube - Google Chrome" },
+    context: {
+      appExe: "chrome.exe",
+      windowTitle: "Dashboard ideas - YouTube - Google Chrome",
+    },
   },
   {
     id: "m3",
@@ -52,14 +61,18 @@ const memos: Memo[] = [
     startedAt: now - 5 * h,
     durationMs: 12_500,
     status: "done",
-    transcript: "Idea: the app could remember which window I was in and link related memos together.",
+    transcript:
+      "Idea: the app could remember which window I was in and link related memos together.",
     language: "en",
     engine: "whisper-large-v3-turbo-q8_0-gpu",
     error: null,
     edited: true,
     audioPath: "",
     reminder: null,
-    context: { appExe: "Code.exe", windowTitle: "main.rs - Mnemo - Visual Studio Code" },
+    context: {
+      appExe: "Code.exe",
+      windowTitle: "main.rs - Mnemo - Visual Studio Code",
+    },
   },
   {
     id: "m4",
@@ -83,21 +96,28 @@ if (SHOTS) {
   memos[0] = {
     ...memos[0],
     status: "done",
-    transcript: "Remind me tomorrow at 9 to call Nikos about the venue for Saturday.",
+    transcript:
+      "Remind me tomorrow at 9 to call Nikos about the venue for Saturday.",
     language: "en",
     engine: "whisper-large-v3-turbo-q8_0-gpu",
-    reminder: { dueAt: new Date(new Date().setHours(33, 0, 0, 0)).getTime(), source: "auto", fired: false },
+    reminder: {
+      dueAt: new Date(new Date().setHours(33, 0, 0, 0)).getTime(),
+      source: "auto",
+      fired: false,
+    },
     context: { appExe: "OUTLOOK.EXE", windowTitle: "Inbox - Outlook" },
   };
   memos[3] = {
     ...memos[3],
     status: "done",
     error: null,
-    transcript: "Βιβλίο που πρότεινε η Μαρία: «Η τέχνη του να σκέφτεσαι καθαρά». Να το βρω στο Obsidian αργότερα.",
+    transcript:
+      "Βιβλίο που πρότεινε η Μαρία: «Η τέχνη του να σκέφτεσαι καθαρά». Να το βρω στο Obsidian αργότερα.",
     language: "el",
     engine: "whisper-large-v3-turbo-q8_0-gpu",
   };
-  for (let i = 0; i < memos.length; i++) memos[i] = { ...memos[i], audioPath: "x" };
+  for (let i = 0; i < memos.length; i++)
+    memos[i] = { ...memos[i], audioPath: "x" };
   memos.splice(3, 0, {
     id: "m5",
     peaks: null,
@@ -117,102 +137,244 @@ if (SHOTS) {
 
 export function installDevMock() {
   mockWindows("main");
-  mockIPC((cmd, args) => {
-    const a = (args ?? {}) as Record<string, string>;
-    switch (cmd) {
-      case "list_memos":
-        return EMPTY ? [] : memos.filter((m) => !a.app || m.context?.appExe === a.app);
-      case "search_memos": {
-        const q = String(a.query).toLowerCase();
-        return memos.filter(
-          (m) =>
-            (!a.app || m.context?.appExe === a.app) &&
-            ((m.transcript ?? "").toLowerCase().includes(q) || (m.context?.windowTitle ?? "").toLowerCase().includes(q)),
-        );
-      }
-      case "list_apps":
-        return EMPTY ? [] : [
-          { appExe: "chrome.exe", count: 2 },
-          { appExe: "Code.exe", count: 1 },
-        ];
-      case "backup_now":
-        return { path: String(a.path), memos: 4, recordings: 3, bytes: 1_234_567 };
-      case "restore_backup":
-        return { backup: { format: 1, appVersion: "0.4.0", createdAt: now - 48 * h, memos: 3 }, currentMemos: 4 };
-      case "plugin:dialog|save":
-        return "C:/Users/me/Documents/Mnemo backup.zip";
-      case "plugin:dialog|open":
-        return "C:/Users/me/Documents/Mnemo backup.zip";
-      case "get_memo": {
-        const m = memos.find((x) => x.id === a.id);
-        return m
-          ? {
-              ...m,
-              transcriptRaw: m.transcript,
-            }
-          : null;
-      }
-      case "get_status":
-        return {
-          recording: false,
-          transcribing: SHOTS || EMPTY ? null : "m1",
-          queue: SHOTS || EMPTY ? 0 : 1,
-          hotkey: "Ctrl+Alt+Space",
-          dictationHotkey: "Ctrl+Shift+Space",
-          dataDir: "C:/Users/me/AppData/Roaming/com.erikfazlla.mnemo",
-          model: {
-            selected: { id: "large-v3-turbo-q8_0", label: "Whisper large-v3-turbo (recommended, 874 MB)", file: "", size: 874188075 },
-            installed: params.has("ready") || SHOTS || EMPTY,
-            downloading: false,
-            options: [
-              { id: "large-v3-turbo-q8_0", label: "Whisper large-v3-turbo (recommended, 874 MB)", file: "", size: 874188075 },
-              { id: "large-v3-turbo-q5_0", label: "Whisper large-v3-turbo, compact (574 MB)", file: "", size: 574041195 },
-              { id: "large-v3-turbo", label: "Whisper large-v3-turbo, full precision (1.6 GB)", file: "", size: 1624555275 },
+  mockIPC(
+    (cmd, args) => {
+      const a = (args ?? {}) as Record<string, string>;
+      switch (cmd) {
+        case "list_memos":
+          return EMPTY
+            ? []
+            : memos.filter((m) => !a.app || m.context?.appExe === a.app);
+        case "search_memos": {
+          const q = String(a.query).toLowerCase();
+          const words = memos.filter(
+            (m) =>
+              (!a.app || m.context?.appExe === a.app) &&
+              ((m.transcript ?? "").toLowerCase().includes(q) ||
+                (m.context?.windowTitle ?? "").toLowerCase().includes(q)),
+          );
+          // ?meaning: pretend the meaning model found two more.
+          const similar = params.has("meaning")
+            ? memos
+                .filter((m) => !words.includes(m) && m.transcript)
+                .slice(0, 2)
+                .map((m, k) => ({ ...m, similar: 0.5 - k * 0.08 }))
+            : [];
+          return [...words, ...similar];
+        }
+        case "get_digest":
+          return {
+            from: Date.now() - 3 * 86400000,
+            to: Date.now() + 4 * 86400000,
+            count: EMPTY ? 0 : 12,
+            spokenMs: 14 * 60000 + 20000,
+            days: [2, 4, 0, 3, 1, 2, 0],
+            topics: [
+              { word: "client", memos: 5 },
+              { word: "pricing", memos: 3 },
+              { word: "Obsidian", memos: 3 },
+              { word: "οδοντίατρο", memos: 2 },
             ],
-            gpu: true,
-          },
-        };
-      case "list_trash":
-        return [{ ...memos[2], id: "t1", status: "cancelled", transcript: null }];
-      case "get_settings":
-        return { hotkey: "Ctrl+Alt+Space", dictationHotkey: "Ctrl+Shift+Space", dictationSave: false, language: "auto", captureContext: true, model: "large-v3-turbo-q8_0", dictionary: [{ word: "Obsidian", heard: ["Oxideon"] }, { word: "Tauri", heard: [] }], micDevice: "", micBoostDb: 0, exportFolder: "D:\\Obsidian Vault\\Mnemo", exportAuto: true, exportAudio: false, chime: true, checkUpdates: true, compressAudio: true };
-      case "create_note": {
-        const id = `n${Date.now()}`;
-        memos.unshift({ id, startedAt: Date.now(), durationMs: null, status: "done", transcript: "", language: null, engine: "typed", error: null, edited: false, audioPath: "", reminder: null, context: null, peaks: null });
-        return id;
+            reminders: memos.filter((m) => m.reminder).slice(0, 2),
+          };
+        case "get_remember":
+          return EMPTY
+            ? []
+            : [
+                {
+                  label: "A week ago",
+                  memo: { ...memos[1], startedAt: Date.now() - 7 * 86400000 },
+                },
+                {
+                  label: "A month ago",
+                  memo: { ...memos[2], startedAt: Date.now() - 30 * 86400000 },
+                },
+              ];
+        case "meaning_status":
+          return {
+            supported: true,
+            installed: params.has("meaning"),
+            downloading: false,
+            indexed: 31,
+            total: 34,
+            size: 135137522,
+          };
+        case "list_apps":
+          return EMPTY
+            ? []
+            : [
+                { appExe: "chrome.exe", count: 2 },
+                { appExe: "Code.exe", count: 1 },
+              ];
+        case "backup_now":
+          return {
+            path: String(a.path),
+            memos: 4,
+            recordings: 3,
+            bytes: 1_234_567,
+          };
+        case "restore_backup":
+          return {
+            backup: {
+              format: 1,
+              appVersion: "0.4.0",
+              createdAt: now - 48 * h,
+              memos: 3,
+            },
+            currentMemos: 4,
+          };
+        case "plugin:dialog|save":
+          return "C:/Users/me/Documents/Mnemo backup.zip";
+        case "plugin:dialog|open":
+          return "C:/Users/me/Documents/Mnemo backup.zip";
+        case "get_memo": {
+          const m = memos.find((x) => x.id === a.id);
+          return m
+            ? {
+                ...m,
+                transcriptRaw: m.transcript,
+              }
+            : null;
+        }
+        case "get_status":
+          return {
+            recording: false,
+            transcribing: SHOTS || EMPTY ? null : "m1",
+            queue: SHOTS || EMPTY ? 0 : 1,
+            hotkey: "Ctrl+Alt+Space",
+            dictationHotkey: "Ctrl+Shift+Space",
+            dataDir: "C:/Users/me/AppData/Roaming/com.erikfazlla.mnemo",
+            model: {
+              selected: {
+                id: "large-v3-turbo-q8_0",
+                label: "Whisper large-v3-turbo (recommended, 874 MB)",
+                file: "",
+                size: 874188075,
+              },
+              installed: params.has("ready") || SHOTS || EMPTY,
+              downloading: false,
+              options: [
+                {
+                  id: "large-v3-turbo-q8_0",
+                  label: "Whisper large-v3-turbo (recommended, 874 MB)",
+                  file: "",
+                  size: 874188075,
+                },
+                {
+                  id: "large-v3-turbo-q5_0",
+                  label: "Whisper large-v3-turbo, compact (574 MB)",
+                  file: "",
+                  size: 574041195,
+                },
+                {
+                  id: "large-v3-turbo",
+                  label: "Whisper large-v3-turbo, full precision (1.6 GB)",
+                  file: "",
+                  size: 1624555275,
+                },
+              ],
+              gpu: true,
+            },
+          };
+        case "list_trash":
+          return [
+            { ...memos[2], id: "t1", status: "cancelled", transcript: null },
+          ];
+        case "get_settings":
+          return {
+            hotkey: "Ctrl+Alt+Space",
+            dictationHotkey: "Ctrl+Shift+Space",
+            dictationSave: false,
+            language: "auto",
+            captureContext: true,
+            model: "large-v3-turbo-q8_0",
+            dictionary: [
+              { word: "Obsidian", heard: ["Oxideon"] },
+              { word: "Tauri", heard: [] },
+            ],
+            micDevice: "",
+            micBoostDb: 0,
+            exportFolder: "D:\\Obsidian Vault\\Mnemo",
+            exportAuto: true,
+            exportAudio: false,
+            chime: true,
+            checkUpdates: true,
+            compressAudio: true,
+            weeklyDigest: false,
+            rememberThis: true,
+          };
+        case "create_note": {
+          const id = `n${Date.now()}`;
+          memos.unshift({
+            id,
+            startedAt: Date.now(),
+            durationMs: null,
+            status: "done",
+            transcript: "",
+            language: null,
+            engine: "typed",
+            error: null,
+            edited: false,
+            audioPath: "",
+            reminder: null,
+            context: null,
+            peaks: null,
+          });
+          return id;
+        }
+        case "export_all":
+          return {
+            written: 3,
+            unchanged: 0,
+            keptUserEdits: 1,
+            failed: 0,
+            folder: "D:/Obsidian Vault/Mnemo",
+          };
+        case "check_update":
+          return new URLSearchParams(location.search).has("update")
+            ? { version: "0.3.0", current: "0.2.1", notes: null }
+            : null;
+        case "plugin:app|version":
+          return "0.2.1";
+        case "set_reminder": {
+          const m = memos.find((x) => x.id === a.id);
+          if (m)
+            m.reminder = a.dueAt
+              ? { dueAt: Number(a.dueAt), source: "manual", fired: false }
+              : null;
+          return null;
+        }
+        case "list_mics":
+          return [
+            "Microphone (Realtek High Definition Audio)",
+            "Headset Microphone (USB Audio)",
+          ];
+        case "mic_test_start": {
+          clearInterval(micTimer);
+          const gain = Math.pow(10, Number(a.boostDb) / 20);
+          micTimer = window.setInterval(
+            () => emit("mic-level", (0.003 + Math.random() * 0.004) * gain),
+            66,
+          );
+          return null;
+        }
+        case "mic_test_stop":
+          clearInterval(micTimer);
+          return null;
+        case "retranscribe_memo":
+          return null;
+        case "plugin:event|listen":
+          return 0;
+        default:
+          return null;
       }
-      case "export_all":
-        return { written: 3, unchanged: 0, keptUserEdits: 1, failed: 0, folder: "D:/Obsidian Vault/Mnemo" };
-      case "check_update":
-        return new URLSearchParams(location.search).has("update") ? { version: "0.3.0", current: "0.2.1", notes: null } : null;
-      case "plugin:app|version":
-        return "0.2.1";
-      case "set_reminder": {
-        const m = memos.find((x) => x.id === a.id);
-        if (m) m.reminder = a.dueAt ? { dueAt: Number(a.dueAt), source: "manual", fired: false } : null;
-        return null;
-      }
-      case "list_mics":
-        return ["Microphone (Realtek High Definition Audio)", "Headset Microphone (USB Audio)"];
-      case "mic_test_start": {
-        clearInterval(micTimer);
-        const gain = Math.pow(10, Number(a.boostDb) / 20);
-        micTimer = window.setInterval(() => emit("mic-level", (0.003 + Math.random() * 0.004) * gain), 66);
-        return null;
-      }
-      case "mic_test_stop":
-        clearInterval(micTimer);
-        return null;
-      case "retranscribe_memo":
-        return null;
-      case "plugin:event|listen":
-        return 0;
-      default:
-        return null;
-    }
-  }, { shouldMockEvents: true });
-  (window as unknown as { __TAURI_INTERNALS__: Record<string, unknown> }).__TAURI_INTERNALS__.convertFileSrc =
-    (p: string) => `data:audio/wav;base64,${p}`;
+    },
+    { shouldMockEvents: true },
+  );
+  (
+    window as unknown as { __TAURI_INTERNALS__: Record<string, unknown> }
+  ).__TAURI_INTERNALS__.convertFileSrc = (p: string) =>
+    `data:audio/wav;base64,${p}`;
 }
 
 /**
@@ -226,20 +388,36 @@ export function installOverlayDemo() {
   const quiet = params.has("quiet");
   const kind = params.has("dictation") ? "dictation" : "memo";
   setTimeout(() => {
-    emit("recorder", { recording: true, kind, mode: "toggle", startedAt: Date.now() });
+    emit("recorder", {
+      recording: true,
+      kind,
+      mode: "toggle",
+      startedAt: Date.now(),
+    });
     let t = 0;
     const timer = window.setInterval(() => {
       t += 1;
-      const speech = 0.04 * Math.abs(Math.sin(t / 3)) * (0.4 + Math.random() * 0.8);
+      const speech =
+        0.04 * Math.abs(Math.sin(t / 3)) * (0.4 + Math.random() * 0.8);
       emit("level", quiet ? 0.002 * Math.random() : speech);
     }, 66);
     if (params.has("writing") || params.has("admin")) {
       setTimeout(() => {
         clearInterval(timer);
-        emit("recorder", { recording: false, kind, mode: "hold", startedAt: null, outcome: "writing" });
+        emit("recorder", {
+          recording: false,
+          kind,
+          mode: "hold",
+          startedAt: null,
+          outcome: "writing",
+        });
         if (params.has("admin")) {
           setTimeout(
-            () => emit("dictation", { message: "Task Manager runs as administrator, so Mnemo can't type there. Press Ctrl+V to paste." }),
+            () =>
+              emit("dictation", {
+                message:
+                  "Task Manager runs as administrator, so Mnemo can't type there. Press Ctrl+V to paste.",
+              }),
             900,
           );
         }
@@ -248,7 +426,12 @@ export function installOverlayDemo() {
     if (params.has("saved")) {
       setTimeout(() => {
         clearInterval(timer);
-        emit("recorder", { recording: false, mode: "hold", startedAt: null, outcome: "saved" });
+        emit("recorder", {
+          recording: false,
+          mode: "hold",
+          startedAt: null,
+          outcome: "saved",
+        });
       }, 3000);
     }
   }, 300);

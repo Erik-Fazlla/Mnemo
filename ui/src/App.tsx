@@ -1,7 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, type AppCount, type AppStatus, type Memo, type ModelProgress, type RecorderEvent, type UpdateInfo } from "./api";
-import { dayLabel as dayLabelShort, duration, groupByDay, preview, timeLabel } from "./format";
+import {
+  api,
+  type AppCount,
+  type AppStatus,
+  type Memo,
+  type ModelProgress,
+  type RecorderEvent,
+  type Resurfaced,
+  type UpdateInfo,
+} from "./api";
+import { DigestDialog } from "./Resurface";
+import {
+  dayLabel as dayLabelShort,
+  duration,
+  groupByDay,
+  preview,
+  timeLabel,
+} from "./format";
 import { SettingsDialog, type Tab as SettingsTab } from "./Settings";
 import { TopBar } from "./TopBar";
 import { MemoList } from "./MemoList";
@@ -23,7 +39,11 @@ export function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [status, setStatus] = useState<AppStatus | null>(null);
   const [progress, setProgress] = useState<ModelProgress | null>(null);
-  const [recorder, setRecorder] = useState<RecorderEvent>({ recording: false, mode: "hold", startedAt: null });
+  const [recorder, setRecorder] = useState<RecorderEvent>({
+    recording: false,
+    mode: "hold",
+    startedAt: null,
+  });
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
@@ -32,6 +52,8 @@ export function App() {
     setSettingsOpen(true);
   };
   const [trashOpen, setTrashOpen] = useState(false);
+  const [digestOpen, setDigestOpen] = useState(false);
+  const [remember, setRemember] = useState<Resurfaced[]>([]);
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const [installing, setInstalling] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -43,7 +65,10 @@ export function App() {
   const toast = useCallback((text: string, action?: Toast["action"]) => {
     const id = Date.now() + Math.random();
     setToasts((t) => [...t, { id, text, action }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), action ? 7000 : 5000);
+    setTimeout(
+      () => setToasts((t) => t.filter((x) => x.id !== id)),
+      action ? 7000 : 5000,
+    );
   }, []);
 
   const requestSeq = useRef(0);
@@ -52,9 +77,17 @@ export function App() {
     const q = queryRef.current.trim();
     try {
       const app = appRef.current;
-      const [rows, st, appList] = await Promise.all([q ? api.search(q, app) : api.list(app), api.status(), api.apps()]);
+      const [rows, st, appList, old] = await Promise.all([
+        q ? api.search(q, app) : api.list(app),
+        api.status(),
+        api.apps(),
+        q || app
+          ? Promise.resolve([] as Resurfaced[])
+          : api.remember().catch(() => [] as Resurfaced[]),
+      ]);
       if (seq !== requestSeq.current) return; // a newer request superseded this one
       setMemos(rows);
+      setRemember(old);
       setStatus(st);
       setApps(appList);
     } catch (e) {
@@ -72,9 +105,12 @@ export function App() {
       listen("memos-changed", () => reload()),
       listen<RecorderEvent>("recorder", (e) => setRecorder(e.payload)),
       listen<ModelProgress>("model-progress", (e) => {
+        if (e.payload.id.startsWith("meaning-")) return; // Settings shows that download
         setProgress(e.payload);
-        if (e.payload.state === "ready" || e.payload.state === "error") reload();
-        if (e.payload.state === "error") toast(`Model download failed: ${e.payload.error}`);
+        if (e.payload.state === "ready" || e.payload.state === "error")
+          reload();
+        if (e.payload.state === "error")
+          toast(`Model download failed: ${e.payload.error}`);
       }),
       listen<string>("notice", (e) => toast(e.payload)),
       listen<UpdateInfo>("update-available", (e) => setUpdate(e.payload)),
@@ -85,7 +121,8 @@ export function App() {
   // Keep a valid selection: default to the newest memo.
   useEffect(() => {
     if (!memos.length) setSelectedId(null);
-    else if (!selectedId || !memos.some((m) => m.id === selectedId)) setSelectedId(memos[0].id);
+    else if (!selectedId || !memos.some((m) => m.id === selectedId))
+      setSelectedId(memos[0].id);
   }, [memos, selectedId]);
 
   // Keyboard: Ctrl+F / Ctrl+K search, arrows move through the list.
@@ -98,15 +135,27 @@ export function App() {
         return;
       }
       const tag = (e.target as HTMLElement).tagName;
-      if (tag === "TEXTAREA" || (tag === "INPUT" && e.target !== searchRef.current)) return;
+      if (
+        tag === "TEXTAREA" ||
+        (tag === "INPUT" && e.target !== searchRef.current)
+      )
+        return;
       if ((e.target as HTMLElement).getAttribute?.("role") === "slider") return;
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
         const i = memos.findIndex((m) => m.id === selectedId);
-        const next = memos[Math.min(memos.length - 1, Math.max(0, i + (e.key === "ArrowDown" ? 1 : -1)))];
+        const next =
+          memos[
+            Math.min(
+              memos.length - 1,
+              Math.max(0, i + (e.key === "ArrowDown" ? 1 : -1)),
+            )
+          ];
         if (next) {
           setSelectedId(next.id);
-          document.getElementById(`memo-${next.id}`)?.scrollIntoView({ block: "nearest" });
+          document
+            .getElementById(`memo-${next.id}`)
+            ?.scrollIntoView({ block: "nearest" });
         }
       }
       if (e.key === "Escape" && e.target === searchRef.current) setQuery("");
@@ -115,7 +164,15 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [memos, selectedId]);
 
-  const groups = useMemo(() => groupByDay(memos), [memos]);
+  // Word matches grouped by day; meaning matches ("similar") in their own section after them.
+  const groups = useMemo(
+    () => groupByDay(memos.filter((m) => m.similar == null)),
+    [memos],
+  );
+  const similar = useMemo(
+    () => memos.filter((m) => m.similar != null),
+    [memos],
+  );
   const lastDeleted = useRef<string | null>(null);
   const [newNoteId, setNewNoteId] = useState<string | null>(null);
 
@@ -161,7 +218,11 @@ export function App() {
           remove(m);
         }
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && lastDeleted.current) {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        e.key.toLowerCase() === "z" &&
+        lastDeleted.current
+      ) {
         e.preventDefault();
         const id = lastDeleted.current;
         lastDeleted.current = null;
@@ -185,6 +246,7 @@ export function App() {
         onRecord={() => api.toggleRecording()}
         onNote={newNote}
         onSettings={() => openSettings()}
+        onDigest={() => setDigestOpen(true)}
       />
 
       <Banners
@@ -209,6 +271,8 @@ export function App() {
         <MemoList
           memos={memos}
           groups={groups}
+          similar={similar}
+          remember={remember}
           apps={apps}
           appFilter={appFilter}
           setAppFilter={setAppFilter}
@@ -218,7 +282,13 @@ export function App() {
           status={status}
           modelMissing={modelMissing}
           onTrash={() => setTrashOpen(true)}
-          empty={<EmptyState searching={!!query.trim() || !!appFilter} hotkey={status?.hotkey} openSettings={openSettings} />}
+          empty={
+            <EmptyState
+              searching={!!query.trim() || !!appFilter}
+              hotkey={status?.hotkey}
+              openSettings={openSettings}
+            />
+          }
         />
 
         <section className="detail">
@@ -245,7 +315,9 @@ export function App() {
                 <i />
                 <i />
               </span>
-              {memos.length || query || appFilter ? "Select a memo" : `Press ${status?.hotkey ?? "the hotkey"} and say what's on your mind`}
+              {memos.length || query || appFilter
+                ? "Select a memo"
+                : `Press ${status?.hotkey ?? "the hotkey"} and say what's on your mind`}
             </div>
           )}
         </section>
@@ -269,7 +341,25 @@ export function App() {
         ))}
       </div>
 
-      {trashOpen && <TrashDialog onClose={() => setTrashOpen(false)} toast={toast} />}
+      {trashOpen && (
+        <TrashDialog onClose={() => setTrashOpen(false)} toast={toast} />
+      )}
+      {digestOpen && (
+        <DigestDialog
+          onClose={() => setDigestOpen(false)}
+          onTopic={(word) => {
+            setDigestOpen(false);
+            setAppFilter("");
+            setQuery(word);
+          }}
+          onOpen={(id) => {
+            setDigestOpen(false);
+            setQuery("");
+            setAppFilter("");
+            setSelectedId(id);
+          }}
+        />
+      )}
 
       {settingsOpen && (
         <SettingsDialog
@@ -287,7 +377,13 @@ export function App() {
   );
 }
 
-function TrashDialog({ onClose, toast }: { onClose: () => void; toast: (t: string) => void }) {
+function TrashDialog({
+  onClose,
+  toast,
+}: {
+  onClose: () => void;
+  toast: (t: string) => void;
+}) {
   const [items, setItems] = useState<Memo[] | null>(null);
   const load = useCallback(() => api.trash().then(setItems), []);
   useEffect(() => {
@@ -297,11 +393,21 @@ function TrashDialog({ onClose, toast }: { onClose: () => void; toast: (t: strin
     return () => window.removeEventListener("keydown", onKey);
   }, [load, onClose]);
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-labelledby="trash-title">
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="trash-title"
+      >
         <div>
           <h2 id="trash-title">Trash</h2>
-          <p className="soft small">Deleted and cancelled (Esc) recordings stay here for 30 days.</p>
+          <p className="soft small">
+            Deleted and cancelled (Esc) recordings stay here for 30 days.
+          </p>
         </div>
         {items && !items.length && <p className="soft">Trash is empty.</p>}
         <div className="trash-list">
@@ -313,9 +419,17 @@ function TrashDialog({ onClose, toast }: { onClose: () => void; toast: (t: strin
                     {dayLabelShort(m.startedAt)} {timeLabel(m.startedAt)}
                   </span>
                   <span className="len num">{duration(m.durationMs)}</span>
-                  {m.status === "cancelled" && <span className="chip">Cancelled</span>}
+                  {m.status === "cancelled" && (
+                    <span className="chip">Cancelled</span>
+                  )}
                 </div>
-                <div className="row-text">{m.transcript ? preview(m) : <span className="muted">No transcript</span>}</div>
+                <div className="row-text">
+                  {m.transcript ? (
+                    preview(m)
+                  ) : (
+                    <span className="muted">No transcript</span>
+                  )}
+                </div>
               </div>
               <button
                 className="btn"
