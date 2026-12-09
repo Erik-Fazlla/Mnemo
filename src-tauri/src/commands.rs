@@ -10,9 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-type CmdResult<T> = Result<T, String>;
+pub type CmdResult<T> = Result<T, String>;
 
-fn err<E: std::fmt::Display>(e: E) -> String {
+pub fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
@@ -110,6 +110,15 @@ fn dtos(st: &AppState, rows: Vec<Memo>, store_rows: (HashMap<String, Reminder>, 
             dto(st, m, r, c)
         })
         .collect()
+}
+
+/// DTOs (with reminders and context) for memos already loaded.
+pub fn memo_dtos(st: &AppState, rows: Vec<Memo>) -> CmdResult<Vec<MemoDto>> {
+    let maps = {
+        let store = lock(&st.store);
+        (reminder_map(&store)?, context_map(&store)?)
+    };
+    Ok(dtos(st, rows, maps))
 }
 
 fn app_filter(app: Option<String>) -> Option<String> {

@@ -29,9 +29,12 @@ may slow or risk recording (audio is saved first, always).
 
 ## 3. Search by meaning
 
-- Model: **multilingual-e5-small, int8 ONNX** (118 MB + 17 MB tokenizer), 384-dimension
-  vectors, trained on 100 languages including Greek; mixed Greek/English text works because the
-  vocabulary is shared. Run with `ort` (ONNX Runtime, linked statically, CPU only) and
+- Model: **paraphrase-multilingual-MiniLM-L12-v2, int8 ONNX** (118 MB + 17 MB tokenizer),
+  384-dimension vectors, 50+ languages including Greek, trained so a sentence and its
+  translation land close together. Spike (2026-12-10) against multilingual-e5-small (same size):
+  both rank the right memo first for 8/8 test queries, but e5 squeezes every score into
+  0.75–0.85 and favours Greek memos for Greek queries; MiniLM puts both the Greek and the English
+  version of a memo on top (0.34–0.53) with unrelated memos below 0.30. Load 0.8 s, ~5 ms per memo. Run with `ort` (ONNX Runtime, linked statically, CPU only) and
   `tokenizers`. No GPU needed: one memo embeds in a few milliseconds.
 - **Optional download** in Settings → Data: "Search by meaning (135 MB)". Same downloader as the
   speech model (resume, SHA-256 check, `.part`). Not installed → plain search only, and the UI
@@ -40,14 +43,15 @@ may slow or risk recording (audio is saved first, always).
   endian, normalised). Filled by a background indexer that only runs when the transcription
   worker is idle and nothing is recording, a few memos at a time; new and edited memos are
   (re)embedded when they're saved. Deleting the model deletes the vectors.
-- Text embedded: `passage: ` + transcript (first 512 tokens). Query: `query: ` + text.
+- Text embedded: the transcript in 128-token pieces (the model's training length), averaged;
+  normalised. Needs an AVX2 CPU (ONNX Runtime prebuilt); without it meaning search is not offered.
 - **Ranking**: brute-force cosine over all vectors (thousands of memos = well under 10 ms).
 
 ## 4. Combined search
 
 - Plain matches (today's search, unchanged) come first, in their current order.
-- Then meaning matches above a similarity threshold (tuned on a small Greek/English test set,
-  e.g. "pricing" ↔ "how much should I charge", «τιμολόγηση» ↔ "price"), not already in the list,
+- Then meaning matches with cosine ≥ 0.32 (from the spike; e.g. "pricing" ↔ «πόσα να χρεώσω»,
+  «γιατρός» ↔ "call the dentist"), not already in the list,
   labelled "Similar". Max 20.
 - If the model isn't installed or fails to load, the "Similar" part is simply absent.
 

@@ -53,6 +53,10 @@ pub struct Settings {
     pub check_updates: bool,
     /// After a memo is transcribed, replace its WAV with a ~10x smaller Opus file.
     pub compress_audio: bool,
+    /// Sunday-evening Windows notification summing up the week.
+    pub weekly_digest: bool,
+    /// Show memos from a week, a month and a year ago above the list.
+    pub remember_this: bool,
 }
 
 impl Default for Settings {
@@ -74,6 +78,8 @@ impl Default for Settings {
             chime: true,
             check_updates: true,
             compress_audio: true,
+            weekly_digest: false,
+            remember_this: true,
         }
     }
 }

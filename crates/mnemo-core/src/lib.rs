@@ -10,4 +10,5 @@ pub mod resample;
 pub mod search;
 pub mod store;
 pub mod text;
+pub mod topics;
 pub mod wav;

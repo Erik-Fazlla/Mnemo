@@ -610,6 +610,33 @@ impl Store {
         rows
     }
 
+    /// Memos recorded in [from, to), oldest first, excluding Trash (the weekly digest).
+    pub fn in_range(&self, from: i64, to: i64) -> Result<Vec<Memo>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {MEMO_COLS} FROM memos WHERE deleted_at IS NULL AND started_at >= ?1 AND started_at < ?2
+             ORDER BY started_at"
+        ))?;
+        let rows = stmt.query_map(params![from, to], memo_from_row)?.collect();
+        rows
+    }
+
+    /// The transcribed memo recorded nearest to `target`, within `window` ms either side
+    /// ("Remember this?"). Trash and memos without text are skipped.
+    pub fn nearest(&self, target: i64, window: i64) -> Result<Option<Memo>> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {MEMO_COLS} FROM memos
+                     WHERE deleted_at IS NULL AND status = 'done' AND trim(coalesce(transcript, '')) <> ''
+                       AND started_at BETWEEN ?1 - ?2 AND ?1 + ?2
+                     ORDER BY abs(started_at - ?1) LIMIT 1"
+                ),
+                params![target, window],
+                memo_from_row,
+            )
+            .optional()
+    }
+
     /// Every word must appear (as a word prefix) in the transcript, or anywhere in the app name
     /// or window title the memo was recorded in. Accents, case and final sigma are ignored.
     pub fn search(&self, query: &str, limit: i64, app: Option<&str>) -> Result<Vec<Memo>> {
@@ -867,6 +894,22 @@ mod tests {
         assert!(m.error.unwrap().contains("closed while transcribing"));
         s.retry("tx").unwrap();
         assert!(s.claim_next_job().unwrap().is_some(), "manual retry still works");
+    }
+
+    #[test]
+    fn range_and_nearest_skip_trash_and_empty() {
+        let s = Store::open_in_memory().unwrap();
+        transcribed(&s, "a", 1_000, "first");
+        transcribed(&s, "b", 5_000, "second");
+        transcribed(&s, "c", 9_000, "");
+        transcribed(&s, "d", 6_000, "gone");
+        s.soft_delete("d", 10).unwrap();
+        let ids = |v: Vec<Memo>| v.into_iter().map(|m| m.id).collect::<Vec<_>>();
+        assert_eq!(ids(s.in_range(0, 9_001).unwrap()), ["a", "b", "c"]);
+        assert_eq!(ids(s.in_range(1_001, 9_000).unwrap()), ["b"]);
+        assert_eq!(s.nearest(6_500, 2_000).unwrap().map(|m| m.id).as_deref(), Some("b"));
+        assert_eq!(s.nearest(9_000, 100).unwrap(), None, "empty transcript is not resurfaced");
+        assert_eq!(s.nearest(20_000, 100).unwrap(), None);
     }
 
     #[test]

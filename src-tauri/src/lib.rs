@@ -8,6 +8,7 @@ mod exporter;
 mod model;
 mod mouse_hook;
 mod paste;
+mod resurface;
 mod recorder;
 mod reminders;
 mod selftest;
@@ -149,6 +150,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     selftest::maybe_spawn(&handle);
     updater::spawn_background(handle.clone());
     reminders::spawn(handle.clone());
+    resurface::spawn(handle.clone());
     compress::spawn_backlog(&handle);
     Ok(())
 }
@@ -182,6 +184,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::list_memos,
+            resurface::get_digest,
+            resurface::get_remember,
             commands::search_memos,
             commands::list_apps,
             commands::backup_now,
