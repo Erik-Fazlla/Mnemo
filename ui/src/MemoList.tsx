@@ -20,6 +20,7 @@ export function MemoList({
   groups,
   similar,
   remember,
+  onOpenPinned,
   apps,
   appFilter,
   setAppFilter,
@@ -35,6 +36,7 @@ export function MemoList({
   groups: DayGroup[];
   similar: Memo[];
   remember: Resurfaced[];
+  onOpenPinned: (id: string) => void;
   apps: AppCount[];
   appFilter: string;
   setAppFilter: (exe: string) => void;
@@ -133,7 +135,7 @@ export function MemoList({
         </div>
       )}
       {!query.trim() && !appFilter && (
-        <RememberStrip items={remember} onOpen={setSelectedId} />
+        <RememberStrip items={remember} onOpen={onOpenPinned} />
       )}
       {status && status.queue > 0 && !modelMissing && (
         <div className="queue-note">

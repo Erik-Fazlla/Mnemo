@@ -642,14 +642,17 @@ impl Store {
         rows
     }
 
-    pub fn set_vector(&self, id: &str, model: &str, vec: &[f32]) -> Result<()> {
+    /// Stores the vector of `text`, but only while the memo's transcript is still `text`
+    /// (an edit between reading and storing would otherwise leave a stale vector). True if stored.
+    pub fn set_vector(&self, id: &str, model: &str, vec: &[f32], text: &str) -> Result<bool> {
         let bytes: Vec<u8> = vec.iter().flat_map(|x| x.to_le_bytes()).collect();
-        self.conn.execute(
-            "INSERT INTO memo_vectors(memo_id, model, vec) VALUES(?1, ?2, ?3)
+        let n = self.conn.execute(
+            "INSERT INTO memo_vectors(memo_id, model, vec)
+             SELECT ?1, ?2, ?3 WHERE EXISTS(SELECT 1 FROM memos WHERE id = ?1 AND transcript = ?4)
              ON CONFLICT(memo_id) DO UPDATE SET model=excluded.model, vec=excluded.vec",
-            params![id, model, bytes],
+            params![id, model, bytes, text],
         )?;
-        Ok(())
+        Ok(n > 0)
     }
 
     /// Every stored vector for `model` of a memo not in Trash.
@@ -981,14 +984,15 @@ mod tests {
         transcribed(&s, "c", 3, "");
         let missing = |s: &Store| s.missing_vectors("m", 10).unwrap().into_iter().map(|r| r.0).collect::<Vec<_>>();
         assert_eq!(missing(&s), ["b", "a"]);
-        s.set_vector("a", "m", &[0.5, -1.0]).unwrap();
+        assert!(!s.set_vector("a", "m", &[0.5, -1.0], "older text").unwrap(), "text changed meanwhile");
+        assert!(s.set_vector("a", "m", &[0.5, -1.0], "pricing for the client").unwrap());
         assert_eq!(missing(&s), ["b"]);
         assert_eq!(s.vectors("m").unwrap(), vec![("a".to_string(), vec![0.5, -1.0])]);
         assert_eq!(s.vector_progress("m").unwrap(), (1, 2));
         assert!(s.vectors("other").unwrap().is_empty());
         s.edit_transcript("a", "new text", 5).unwrap();
         assert!(s.vectors("m").unwrap().is_empty(), "edited text needs a new vector");
-        s.set_vector("a", "m", &[1.0]).unwrap();
+        assert!(s.set_vector("a", "m", &[1.0], "new text").unwrap());
         s.soft_delete("a", 6).unwrap();
         assert!(s.vectors("m").unwrap().is_empty(), "Trash is never a search result");
     }

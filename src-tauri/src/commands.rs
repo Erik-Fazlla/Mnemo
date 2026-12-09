@@ -140,17 +140,24 @@ pub fn list_memos(st: State<AppState>, limit: Option<i64>, offset: Option<i64>, 
     Ok(dtos(&st, rows, maps))
 }
 
+/// Async, off the UI thread: the meaning part may load a model or embed the query.
 #[tauri::command]
-pub fn search_memos(st: State<AppState>, query: String, app: Option<String>) -> CmdResult<Vec<MemoDto>> {
+pub async fn search_memos(handle: AppHandle, query: String, app: Option<String>) -> CmdResult<Vec<MemoDto>> {
+    tauri::async_runtime::spawn_blocking(move || search_blocking(&handle.state::<AppState>(), &query, app))
+        .await
+        .map_err(err)?
+}
+
+fn search_blocking(st: &AppState, query: &str, app: Option<String>) -> CmdResult<Vec<MemoDto>> {
     let app = app_filter(app);
     let (rows, maps) = {
         let store = lock(&st.store);
-        let rows = store.search(&query, 500, app.as_deref()).map_err(err)?;
+        let rows = store.search(query, 500, app.as_deref()).map_err(err)?;
         (rows, (reminder_map(&store)?, context_map(&store)?))
     };
-    let mut out = dtos(&st, rows, maps);
+    let mut out = dtos(st, rows, maps);
     // Then memos close in meaning that the words didn't find (only with the optional model).
-    let similar = crate::meaning::search(&st, &query, MAX_SIMILAR + out.len());
+    let similar = crate::meaning::search(st, query, MAX_SIMILAR + out.len());
     if !similar.is_empty() {
         let have: std::collections::HashSet<String> = out.iter().map(|m| m.id.clone()).collect();
         let picked: Vec<(String, f32)> = similar.into_iter().filter(|(id, _)| !have.contains(id)).take(MAX_SIMILAR).collect();
@@ -169,7 +176,7 @@ pub fn search_memos(st: State<AppState>, query: String, app: Option<String>) -> 
             }
         }
         let scores: Vec<f32> = rows.iter().map(|r| r.1).collect();
-        let found = memo_dtos(&st, rows.into_iter().map(|r| r.0).collect())?;
+        let found = memo_dtos(st, rows.into_iter().map(|r| r.0).collect())?;
         out.extend(found.into_iter().zip(scores).map(|(mut m, s)| {
             m.similar = Some(s);
             m
@@ -184,7 +191,7 @@ const MAX_SIMILAR: usize = 20;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MeaningStatus {
-    /// This CPU can run the model (AVX2).
+    /// This PC can run the model (64-bit x86).
     supported: bool,
     installed: bool,
     downloading: bool,
@@ -213,7 +220,7 @@ static MEANING_DOWNLOADING: std::sync::atomic::AtomicBool = std::sync::atomic::A
 #[tauri::command]
 pub fn download_meaning(app: AppHandle) -> CmdResult<()> {
     if !crate::meaning::cpu_supported() {
-        return Err("This PC's processor can't run the meaning-search model (it needs AVX2).".into());
+        return Err("Search by meaning needs a 64-bit Intel or AMD processor.".into());
     }
     if MEANING_DOWNLOADING.swap(true, Ordering::SeqCst) {
         return Ok(());
@@ -230,6 +237,9 @@ pub fn download_meaning(app: AppHandle) -> CmdResult<()> {
 
 #[tauri::command]
 pub fn remove_meaning(app: AppHandle, st: State<AppState>) -> CmdResult<()> {
+    if MEANING_DOWNLOADING.load(Ordering::SeqCst) {
+        return Err("Wait for the download to finish, then remove it.".into());
+    }
     crate::meaning::remove(&st).map_err(err)?;
     let _ = app.emit("meaning-progress", ());
     Ok(())

@@ -5,6 +5,8 @@ use crate::commands::{err, memo_dtos, CmdResult, MemoDto};
 use crate::state::{lock, now_ms, AppState};
 use chrono::{Datelike, Duration as Days, Local, NaiveDate, TimeZone};
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_notification::NotificationExt;
@@ -27,7 +29,7 @@ fn midnight(date: NaiveDate) -> i64 {
 
 /// Monday 00:00 of the week `offset` weeks before the one containing `now` (local time).
 fn week_start(now: i64, offset: i64) -> NaiveDate {
-    let today = Local.timestamp_millis_opt(now).single().map(|d| d.date_naive()).unwrap_or_default();
+    let today = Local.timestamp_millis_opt(now).earliest().map(|d| d.date_naive()).unwrap_or_default();
     today - Days::days(today.weekday().num_days_from_monday() as i64) - Days::weeks(offset)
 }
 
@@ -114,7 +116,12 @@ pub fn get_remember(st: State<AppState>) -> CmdResult<Vec<Resurfaced>> {
     Ok(labels.into_iter().zip(dtos).map(|(label, memo)| Resurfaced { label, memo }).collect())
 }
 
-/// File in the data folder holding the Monday (Unix ms) of the last week a digest was shown.
+/// The setting was seen off since the last summary check.
+static OFF_SEEN: AtomicBool = AtomicBool::new(false);
+/// Last summarised week (Monday), also kept here in case the marker file can't be written.
+static LAST_SENT: Mutex<Option<NaiveDate>> = Mutex::new(None);
+
+/// File in the data folder holding the Monday (YYYY-MM-DD) of the last week a summary was shown.
 fn sent_marker(st: &AppState) -> std::path::PathBuf {
     st.paths.data.join("digest-sent.txt")
 }
@@ -124,23 +131,30 @@ fn sent_marker(st: &AppState) -> std::path::PathBuf {
 fn maybe_notify(app: &AppHandle) {
     let st = app.state::<AppState>();
     if !lock(&st.settings).weekly_digest {
+        // Turned on later: start counting from then, not with a summary of some old week.
+        OFF_SEEN.store(true, Ordering::SeqCst);
         return;
     }
     let now = now_ms();
     let monday = week_start(now, 0);
     let due = midnight(monday + Days::days(6)) + DIGEST_HOUR as i64 * 3_600_000;
+    // The latest week whose summary is due: this one from Sunday 18:00, else last week.
+    let (week, offset) = if now >= due { (monday, 0) } else { (monday - Days::weeks(1), 1) };
     let marker = sent_marker(&st);
-    let last: i64 = std::fs::read_to_string(&marker).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
-    // Due for this week, or a previous week was never shown and this week's isn't due yet.
-    let week = if now >= due { midnight(monday) } else { midnight(monday - Days::weeks(1)) };
-    if last >= week {
+    let on_disk = std::fs::read_to_string(&marker).ok().and_then(|s| s.trim().parse::<NaiveDate>().ok());
+    let mut in_memory = LAST_SENT.lock().unwrap_or_else(|p| p.into_inner());
+    let last = on_disk.max(*in_memory);
+    if last.is_some_and(|l| l >= week) {
         return;
     }
-    let offset = if now >= due { 0 } else { 1 };
-    // Remember it even if the notification fails, so it never repeats every tick.
-    let _ = std::fs::write(&marker, week.to_string());
-    if last == 0 && offset == 1 {
-        // First run with the setting on: don't greet the user with last week's summary.
+    // Remember it first (in memory too, should the file fail), so it never repeats every tick.
+    *in_memory = Some(week);
+    drop(in_memory);
+    if let Err(e) = std::fs::write(&marker, week.to_string()) {
+        log::warn!("weekly digest marker: {e}");
+    }
+    if OFF_SEEN.swap(false, Ordering::SeqCst) || (last.is_none() && offset == 1) {
+        // Just switched on (or first run): no summary of a week that ended before that.
         return;
     }
     let d = match digest_for(&st, offset) {

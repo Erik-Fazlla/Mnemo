@@ -36,16 +36,11 @@ struct Embedder {
 static EMBEDDER: Mutex<Option<Embedder>> = Mutex::new(None);
 static ENV: std::sync::OnceLock<Option<ort::environment::Environment>> = std::sync::OnceLock::new();
 
-/// ONNX Runtime's prebuilt library needs AVX2 (any CPU from about 2013 on).
+/// Microsoft's onnxruntime.dll is 64-bit x86 and picks its CPU code paths at run time.
+/// It is loaded only once meaning search is installed and used: mnemo.exe itself has no
+/// ONNX Runtime code, so a problem there can never stop the app or recording.
 pub fn cpu_supported() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
-        std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        false
-    }
+    cfg!(target_arch = "x86_64")
 }
 
 pub fn installed(st: &AppState) -> bool {
@@ -59,7 +54,16 @@ pub fn available(st: &AppState) -> bool {
 
 fn load(st: &AppState) -> Result<Embedder> {
     let env = ENV
-        .get_or_init(|| ort::init().with_name("mnemo").with_telemetry(false).build().ok())
+        .get_or_init(|| {
+            let dll = model::path(&st.paths.models, &MEANING_FILES[2]);
+            match ort::init_from(&dll) {
+                Ok(b) => b.with_name("mnemo").with_telemetry(false).build().map_err(|e| log::error!("onnxruntime: {e}")).ok(),
+                Err(e) => {
+                    log::error!("onnxruntime.dll: {e}");
+                    None
+                }
+            }
+        })
         .as_ref()
         .ok_or_else(|| anyhow!("ONNX Runtime could not start"))?;
     let t = Instant::now();
@@ -129,6 +133,10 @@ fn normalised(mut v: Vec<f32>) -> Vec<f32> {
 /// Embeds `text`, loading the model if needed.
 fn embed(st: &AppState, text: &str) -> Result<Vec<f32>> {
     let mut guard = EMBEDDER.lock().unwrap_or_else(|p| p.into_inner());
+    embed_locked(st, &mut guard, text)
+}
+
+fn embed_locked(st: &AppState, guard: &mut Option<Embedder>, text: &str) -> Result<Vec<f32>> {
     if guard.is_none() {
         *guard = Some(load(st)?);
     }
@@ -142,7 +150,18 @@ pub fn search(st: &AppState, query: &str, limit: usize) -> Vec<(String, f32)> {
     if query.trim().chars().count() < 3 || !available(st) {
         return Vec::new();
     }
-    let q = match embed(st, query) {
+    // Never wait behind the indexer, and never load the model while speech is busy.
+    let mut guard = match EMBEDDER.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return Vec::new(),
+    };
+    if guard.is_none() && speech_busy(st) {
+        return Vec::new();
+    }
+    let q = embed_locked(st, &mut guard, query);
+    drop(guard);
+    let q = match q {
         Ok(q) => q,
         Err(e) => {
             log::warn!("meaning search: {e:#}");
@@ -206,7 +225,8 @@ pub fn spawn(app: AppHandle) {
                 }
                 match embed(&st, &text) {
                     Ok(v) => {
-                        if let Err(e) = lock(&st.store).set_vector(&id, MODEL_ID, &v) {
+                        // Only if the text is still what was read (it may have been edited meanwhile).
+                        if let Err(e) = lock(&st.store).set_vector(&id, MODEL_ID, &v, &text) {
                             log::warn!("meaning index {id}: {e:#}");
                         }
                     }
@@ -228,7 +248,7 @@ pub fn spawn(app: AppHandle) {
     });
 }
 
-/// Downloads both files (model, then tokenizer). Progress goes out as "model-progress" events
+/// Downloads the files (model, tokenizer, runtime). Progress goes out as "model-progress" events
 /// with the file's id.
 pub async fn download(app: &AppHandle) -> Result<()> {
     let dir = app.state::<AppState>().paths.models.clone();
@@ -242,13 +262,20 @@ pub async fn download(app: &AppHandle) -> Result<()> {
 
 /// Removes the model files and every stored vector.
 pub fn remove(st: &AppState) -> Result<()> {
-    *EMBEDDER.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    // Held throughout, so neither the indexer nor a search can load the model again meanwhile.
+    let mut guard = EMBEDDER.lock().unwrap_or_else(|p| p.into_inner());
+    *guard = None;
+    lock(&st.store).clear_vectors()?;
     for f in &MEANING_FILES {
         let p = model::path(&st.paths.models, f);
-        if p.exists() {
-            std::fs::remove_file(&p)?;
+        match std::fs::remove_file(&p) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            // onnxruntime.dll stays locked once loaded; it goes with the next download or restart.
+            Err(e) if f.id == "meaning-runtime" => log::info!("onnxruntime.dll kept until restart: {e}"),
+            Err(e) => return Err(e.into()),
         }
     }
-    lock(&st.store).clear_vectors()?;
+    drop(guard);
     Ok(())
 }

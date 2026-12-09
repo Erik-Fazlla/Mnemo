@@ -118,8 +118,17 @@ export function App() {
     return () => subs.forEach((p) => p.then((un) => un()));
   }, [reload, toast]);
 
+  // A memo opened from the week summary or "Remember this?" may be older than the list holds:
+  // keep it selected anyway (the detail pane loads it by id).
+  const pinned = useRef<string | null>(null);
+  const openPinned = useCallback((id: string) => {
+    pinned.current = id;
+    setSelectedId(id);
+  }, []);
+
   // Keep a valid selection: default to the newest memo.
   useEffect(() => {
+    if (selectedId && selectedId === pinned.current) return;
     if (!memos.length) setSelectedId(null);
     else if (!selectedId || !memos.some((m) => m.id === selectedId))
       setSelectedId(memos[0].id);
@@ -179,6 +188,7 @@ export function App() {
   const remove = useCallback(
     async (m: Memo) => {
       await api.remove(m.id);
+      if (pinned.current === m.id) pinned.current = null;
       lastDeleted.current = m.id;
       toast("Memo moved to Trash", {
         label: "Undo",
@@ -273,6 +283,7 @@ export function App() {
           groups={groups}
           similar={similar}
           remember={remember}
+          onOpenPinned={openPinned}
           apps={apps}
           appFilter={appFilter}
           setAppFilter={setAppFilter}
@@ -356,7 +367,7 @@ export function App() {
             setDigestOpen(false);
             setQuery("");
             setAppFilter("");
-            setSelectedId(id);
+            openPinned(id);
           }}
         />
       )}

@@ -323,8 +323,13 @@ export function DictionaryPanel({ s, set }: { s: Settings; set: Set }) {
   );
 }
 
-const MEANING_MODEL_BYTES = 118_054_609;
-const MEANING_TOTAL_BYTES = 135_137_522;
+/** Bytes downloaded before each file starts (model, tokenizer, runtime), and in all. */
+const MEANING_BEFORE: Record<string, number> = {
+  "meaning-model": 0,
+  "meaning-tokenizer": 118_054_609,
+  "meaning-runtime": 135_137_522,
+};
+const MEANING_TOTAL_BYTES = 151_612_498;
 
 /** Optional "search by meaning" model: download, indexing progress, remove. */
 export function MeaningPanel() {
@@ -348,9 +353,8 @@ export function MeaningPanel() {
       listen("meaning-progress", () => load()),
       listen<ModelProgress>("model-progress", (e) => {
         if (!e.payload.id.startsWith("meaning-")) return;
-        // Two files, shown as one download: the model, then the small tokenizer.
-        const before =
-          e.payload.id === "meaning-tokenizer" ? MEANING_MODEL_BYTES : 0;
+        // Three files, shown as one download.
+        const before = MEANING_BEFORE[e.payload.id] ?? 0;
         if (e.payload.state === "downloading")
           setProgress({
             done: before + e.payload.downloaded,
@@ -374,7 +378,7 @@ export function MeaningPanel() {
       </p>
       {!m.supported ? (
         <small className="help">
-          This PC's processor can't run the model (it needs AVX2). Search works
+          Search by meaning needs a 64-bit Intel or AMD processor. Search works
           as before.
         </small>
       ) : m.installed ? (

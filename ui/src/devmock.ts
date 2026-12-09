@@ -197,7 +197,7 @@ export function installDevMock() {
             downloading: false,
             indexed: 31,
             total: 34,
-            size: 135137522,
+            size: 151612498,
           };
         case "list_apps":
           return EMPTY

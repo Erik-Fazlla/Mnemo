@@ -88,7 +88,7 @@ fn url(m: &ModelInfo) -> String {
 
 /// The optional meaning-search model (paraphrase-multilingual-MiniLM-L12-v2, int8 ONNX) and its
 /// tokenizer. Both must be installed for meaning search.
-pub static MEANING_FILES: [ModelInfo; 2] = [
+pub static MEANING_FILES: [ModelInfo; 3] = [
     ModelInfo {
         id: "meaning-model",
         label: "Search by meaning: model",
@@ -104,6 +104,16 @@ pub static MEANING_FILES: [ModelInfo; 2] = [
         size: 17_082_913,
         sha256: "b60b6b43406a48bf3638526314f3d232d97058bc93472ff2de930d43686fa441",
         url: "https://huggingface.co/Xenova/paraphrase-multilingual-MiniLM-L12-v2/resolve/main/tokenizer.json",
+    },
+    // Microsoft's ONNX Runtime 1.30.1 (signed; from onnxruntime-win-x64-1.30.1.zip), mirrored
+    // on Mnemo's release page because Microsoft only ships it inside an 83 MB zip.
+    ModelInfo {
+        id: "meaning-runtime",
+        label: "Search by meaning: ONNX Runtime",
+        file: "onnxruntime-1.30.1.dll",
+        size: 16_474_976,
+        sha256: "cc183733e19c2728d347f0b1e3361716e95a24010bd16b56d5355150529eb3d7",
+        url: "https://github.com/Erik-Fazlla/mnemo/releases/download/v0.7.0/onnxruntime-1.30.1.dll",
     },
 ];
 
