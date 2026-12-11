@@ -1472,3 +1472,25 @@ mark {
   display: grid;
   gap: 4px;
 }
+
+/* Search-by-meaning hint under search results */
+.meaning-hint {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: start;
+  gap: 8px;
+  margin: 10px 8px 4px;
+  padding: 10px 10px 10px 12px;
+  border: 1px dashed var(--line);
+  border-radius: var(--r-card);
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.meaning-hint > svg {
+  margin-top: 1px;
+  color: var(--accent);
+}
+.meaning-hint p {
+  margin: 0;
+}

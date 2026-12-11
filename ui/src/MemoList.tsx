@@ -30,6 +30,7 @@ export function MemoList({
   status,
   modelMissing,
   onTrash,
+  hint,
   empty,
 }: {
   memos: Memo[];
@@ -46,6 +47,8 @@ export function MemoList({
   status: AppStatus | null;
   modelMissing: boolean;
   onTrash: () => void;
+  /** Shown after the results (the search-by-meaning hint). */
+  hint?: ReactNode;
   empty: ReactNode;
 }) {
   const row = (m: Memo) => {
@@ -161,6 +164,7 @@ export function MemoList({
         </section>
       )}
       {!memos.length && empty}
+      {hint}
       <button className="trash-link" onClick={onTrash}>
         <IconTrash size={14} aria-hidden="true" />
         Trash

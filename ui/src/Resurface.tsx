@@ -3,12 +3,44 @@ import {
   IconBell,
   IconChevronLeft,
   IconChevronRight,
+  IconSparkles,
   IconX,
 } from "@tabler/icons-react";
 import { api, type Digest, type Resurfaced } from "./api";
 import { duration, preview, reminderLabel } from "./format";
 
 const DISMISS_KEY = "mnemo.rememberDismissed";
+const MEANING_HINT_KEY = "mnemo.meaningHintHidden";
+
+/** Under search results while search by meaning isn't installed: says what it adds and where to get it. */
+export function MeaningHint({ onOpen }: { onOpen: () => void }) {
+  const [hidden, setHidden] = useState(
+    () => localStorage.getItem(MEANING_HINT_KEY) === "1",
+  );
+  if (hidden) return null;
+  return (
+    <div className="meaning-hint" role="note">
+      <IconSparkles size={16} aria-hidden="true" />
+      <p>
+        Also find memos that say this in other words or in the other language.{" "}
+        <button className="link" onClick={onOpen}>
+          Turn on search by meaning
+        </button>
+      </p>
+      <button
+        className="icon-btn small"
+        aria-label="Don't show this again"
+        title="Don't show this again"
+        onClick={() => {
+          localStorage.setItem(MEANING_HINT_KEY, "1");
+          setHidden(true);
+        }}
+      >
+        <IconX size={14} />
+      </button>
+    </div>
+  );
+}
 const today = () => new Date().toDateString();
 
 /** "Remember this?": a memo from about a week, a month and a year ago. Hidden for the day with ×. */

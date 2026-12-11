@@ -24,6 +24,7 @@ import { MemoList } from "./MemoList";
 import { MemoView } from "./MemoView";
 import { EmptyState } from "./EmptyState";
 import { Banners } from "./Banners";
+import { MeaningHint } from "./Resurface";
 
 interface Toast {
   id: number;
@@ -54,6 +55,18 @@ export function App() {
   const [trashOpen, setTrashOpen] = useState(false);
   const [digestOpen, setDigestOpen] = useState(false);
   const [remember, setRemember] = useState<Resurfaced[]>([]);
+  // Search by meaning could run on this PC but isn't downloaded: searches show a hint.
+  const [meaningOff, setMeaningOff] = useState(false);
+  const loadMeaning = useCallback(
+    () =>
+      api
+        .meaningStatus()
+        .then((m) =>
+          setMeaningOff(m.supported && !m.installed && !m.downloading),
+        )
+        .catch(() => setMeaningOff(false)),
+    [],
+  );
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const [installing, setInstalling] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -101,8 +114,13 @@ export function App() {
   }, [query, appFilter, reload]);
 
   useEffect(() => {
+    loadMeaning();
+  }, [loadMeaning]);
+
+  useEffect(() => {
     const subs = [
       listen("memos-changed", () => reload()),
+      listen("meaning-progress", () => loadMeaning()),
       listen<RecorderEvent>("recorder", (e) => setRecorder(e.payload)),
       listen<ModelProgress>("model-progress", (e) => {
         if (e.payload.id.startsWith("meaning-")) return; // Settings shows that download
@@ -116,7 +134,7 @@ export function App() {
       listen<UpdateInfo>("update-available", (e) => setUpdate(e.payload)),
     ];
     return () => subs.forEach((p) => p.then((un) => un()));
-  }, [reload, toast]);
+  }, [reload, toast, loadMeaning]);
 
   // A memo opened from the week summary or "Remember this?" may be older than the list holds:
   // keep it selected anyway (the detail pane loads it by id).
@@ -293,6 +311,11 @@ export function App() {
           status={status}
           modelMissing={modelMissing}
           onTrash={() => setTrashOpen(true)}
+          hint={
+            meaningOff && query.trim().length >= 3 ? (
+              <MeaningHint onOpen={() => openSettings("data")} />
+            ) : null
+          }
           empty={
             <EmptyState
               searching={!!query.trim() || !!appFilter}
