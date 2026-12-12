@@ -22,3 +22,6 @@ src-tauri/gen/
 target-cpu/
 release/
 target-test/
+
+# scratch files from development sessions (models, logs, downloads)
+.dev-temp/
