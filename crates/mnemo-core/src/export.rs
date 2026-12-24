@@ -81,6 +81,9 @@ pub fn render(memo: &Memo, ctx: Option<&Context>, stamp: &LocalStamp, audio: Aud
     if memo.edited_at.is_some() {
         fm.push("edited: true".into());
     }
+    if memo.completed_at.is_some() {
+        fm.push("done: true".into());
+    }
     fm.push("tags: [mnemo]".into());
 
     let mut out = format!("---\n{}\n---\n\n", fm.join("\n"));
@@ -120,6 +123,7 @@ mod tests {
             edited_at: None,
             deleted_at: None,
             peaks: None,
+            completed_at: None,
         }
     }
 
@@ -156,9 +160,11 @@ mod tests {
         m.duration_ms = None;
         m.transcript = Some(String::new());
         m.edited_at = Some(5);
+        assert!(!render(&m, None, &STAMP, AudioLink::None).contains("done:"));
+        m.completed_at = Some(6);
         let md = render(&m, None, &STAMP, AudioLink::None);
         assert!(!md.contains("duration"));
-        assert!(md.contains("edited: true"));
+        assert!(md.contains("edited: true\ndone: true\n"));
         assert!(md.ends_with("_(no speech detected)_\n"));
     }
 

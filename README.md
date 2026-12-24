@@ -25,8 +25,11 @@ and both mixed in one sentence. No account, no cloud, no subscription.
   the app or window you were in ("that thing I said while on YouTube").
 - **Search by meaning (optional).** A small extra download (about 150 MB) lets "pricing" find «πόσα να χρεώσω»
   and "how much should I charge", in Greek, English or both. Runs on your PC; without it, search works as before.
-- **Look back.** A week summary (memos per day, main topics, reminders), an optional Sunday notification, and
-  "Remember this?" with a memo from about a week, a month and a year ago.
+- **Mark it done.** Click the circle on a memo when you've done what it says. Filter the list by Open or Done;
+  done memos stay searchable, and Mnemo stops bringing them up.
+- **Look back.** A week summary (memos per day, main topics, reminders, what you got done and what is still
+  open), an optional Sunday notification, and "Remember this?" with a memo from about a week, a month and a
+  year ago.
 - **Reminders by voice.** "Remind me tomorrow at 9 to call Nikos" or «θύμισέ μου την Παρασκευή στις 5 να
   πληρώσω το νοίκι» and you get a Windows notification. Also "in 20 minutes", "tonight", «μεθαύριο το πρωί»…
 - **Dictionary.** Teach it names and made-up words (*Obsidian*, *Tauri*) and fix what it keeps mishearing.

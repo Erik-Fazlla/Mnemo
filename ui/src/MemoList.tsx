@@ -1,11 +1,13 @@
 import type { ReactNode } from "react";
 import { IconBell, IconPencil, IconTrash } from "@tabler/icons-react";
-import type { AppCount, AppStatus, Memo, Resurfaced } from "./api";
+import type { AppCount, AppStatus, DoneFilter, Memo, Resurfaced } from "./api";
+import { DoneCheck, DoneFilterBar } from "./DoneCheck";
 import { RememberStrip } from "./Resurface";
 import {
   appName,
   contextMatches,
   dayLabel,
+  doneLabel,
   duration,
   highlight,
   preview,
@@ -24,6 +26,9 @@ export function MemoList({
   apps,
   appFilter,
   setAppFilter,
+  doneFilter,
+  setDoneFilter,
+  onToggleDone,
   selectedId,
   setSelectedId,
   query,
@@ -41,6 +46,9 @@ export function MemoList({
   apps: AppCount[];
   appFilter: string;
   setAppFilter: (exe: string) => void;
+  doneFilter: DoneFilter;
+  setDoneFilter: (f: DoneFilter) => void;
+  onToggleDone: (m: Memo) => void;
   selectedId: string | null;
   setSelectedId: (id: string) => void;
   query: string;
@@ -53,69 +61,87 @@ export function MemoList({
 }) {
   const row = (m: Memo) => {
     const selected = m.id === selectedId;
+    const done = m.completedAt != null;
     return (
-      <button
-        id={`memo-${m.id}`}
-        key={m.id}
-        className={`row ${selected ? "selected" : ""}`}
-        onClick={() => setSelectedId(m.id)}
-      >
-        <div className="row-top">
-          <span className="time num">
-            {m.similar != null && `${dayLabel(m.startedAt)} `}
-            {timeLabel(m.startedAt)}
-          </span>
-          {m.engine !== "typed" && m.durationMs != null && (
-            <span className="len num">{duration(m.durationMs)}</span>
-          )}
-          <StatusChip memo={m} />
-          {m.reminder && !m.reminder.fired && (
-            <span
-              className="chip amber"
-              title={`Reminder: ${reminderLabel(m.reminder.dueAt)}`}
-            >
-              <IconBell size={12} aria-hidden="true" />
-              {reminderLabel(m.reminder.dueAt)}
+      <div key={m.id} className={`row-wrap ${done ? "done" : ""}`}>
+        <button
+          id={`memo-${m.id}`}
+          className={`row ${selected ? "selected" : ""}`}
+          onClick={() => setSelectedId(m.id)}
+        >
+          <div className="row-top">
+            <span className="time num">
+              {m.similar != null && `${dayLabel(m.startedAt)} `}
+              {timeLabel(m.startedAt)}
             </span>
-          )}
-          {m.context?.appExe && (
-            <span className="app" title={m.context.windowTitle ?? undefined}>
-              {appName(m.context.appExe)}
+            {m.engine !== "typed" && m.durationMs != null && (
+              <span className="len num">{duration(m.durationMs)}</span>
+            )}
+            <StatusChip memo={m} />
+            {done && (
+              <span className="chip good">{doneLabel(m.completedAt!)}</span>
+            )}
+            {m.reminder && !m.reminder.fired && !done && (
+              <span
+                className="chip amber"
+                title={`Reminder: ${reminderLabel(m.reminder.dueAt)}`}
+              >
+                <IconBell size={12} aria-hidden="true" />
+                {reminderLabel(m.reminder.dueAt)}
+              </span>
+            )}
+            {m.context?.appExe && (
+              <span className="app" title={m.context.windowTitle ?? undefined}>
+                {appName(m.context.appExe)}
+              </span>
+            )}
+          </div>
+          {m.engine === "typed" ? (
+            <span className="typed-mark">
+              <IconPencil size={14} aria-hidden="true" /> Note
             </span>
-          )}
-        </div>
-        {m.engine === "typed" ? (
-          <span className="typed-mark">
-            <IconPencil size={14} aria-hidden="true" /> Note
-          </span>
-        ) : (
-          <Waveform
-            peaks={m.peaks}
-            bars={40}
-            height={20}
-            tone={selected ? "accent" : "muted"}
-            className="row-wave"
-          />
-        )}
-        {query.trim() &&
-          m.context?.windowTitle &&
-          contextMatches(m.context, query) && (
-            <div className="row-ctx">
-              in <Highlighted text={m.context.windowTitle} query={query} />
-            </div>
-          )}
-        <div className="row-text">
-          {m.transcript ? (
-            <Highlighted text={preview(m)} query={query} />
           ) : (
-            <span className="muted">{placeholderText(m)}</span>
+            <Waveform
+              peaks={m.peaks}
+              bars={40}
+              height={20}
+              tone={selected ? "accent" : "muted"}
+              className="row-wave"
+            />
           )}
-        </div>
-      </button>
+          {query.trim() &&
+            m.context?.windowTitle &&
+            contextMatches(m.context, query) && (
+              <div className="row-ctx">
+                in <Highlighted text={m.context.windowTitle} query={query} />
+              </div>
+            )}
+          <div className="row-text">
+            {m.transcript ? (
+              <Highlighted text={preview(m)} query={query} />
+            ) : (
+              <span className="muted">{placeholderText(m)}</span>
+            )}
+          </div>
+        </button>
+        {m.status !== "recording" && (
+          <DoneCheck
+          done={done}
+          name={`${dayLabel(m.startedAt)} ${timeLabel(m.startedAt)}`}
+          onToggle={() => onToggleDone(m)}
+        />
+        )}
+      </div>
     );
   };
   return (
     <nav className="list" aria-label="Memos">
+      {!query.trim() &&
+        (memos.length > 0 || doneFilter !== "all" || appFilter) && (
+          <div className="list-filter">
+            <DoneFilterBar value={doneFilter} onChange={setDoneFilter} />
+          </div>
+        )}
       {(apps.length > 1 || appFilter) && (
         <div className="list-filter">
           <select
@@ -137,7 +163,7 @@ export function MemoList({
           </select>
         </div>
       )}
-      {!query.trim() && !appFilter && (
+      {!query.trim() && !appFilter && doneFilter !== "done" && (
         <RememberStrip items={remember} onOpen={onOpenPinned} />
       )}
       {status && status.queue > 0 && !modelMissing && (

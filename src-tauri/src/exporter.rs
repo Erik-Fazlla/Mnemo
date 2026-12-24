@@ -65,6 +65,10 @@ pub fn sync_memo(st: &AppState, id: &str) -> Result<Outcome> {
         let store = lock(&st.store);
         (store.get(id)?, store.context(id)?, store.export_record(id)?)
     };
+    if memo.as_ref().is_some_and(|m| m.deleted_at.is_none() && m.status != Status::Done) {
+        // Being transcribed again (or that failed): keep the note already written.
+        return Ok(Outcome::Skipped);
+    }
     let live = memo.as_ref().filter(|m| {
         let empty_typed = m.engine.as_deref() == Some("typed") && m.transcript.as_deref().unwrap_or("").trim().is_empty();
         m.deleted_at.is_none() && m.status == Status::Done && !empty_typed
@@ -352,6 +356,23 @@ mod tests {
         lock(&st.store).restore("a").unwrap();
         assert_eq!(sync_memo(&st, "a").unwrap(), Outcome::KeptUserEdit);
         assert_eq!(md_files(vault.path()).len(), 1);
+    }
+
+    #[test]
+    fn done_mark_reaches_the_note_but_never_removes_it_while_transcribing_again() {
+        let data = tempfile::tempdir().unwrap();
+        let vault = tempfile::tempdir().unwrap();
+        let st = state(data.path(), vault.path(), false);
+        done(&st, "a", "x");
+        sync_memo(&st, "a").unwrap();
+        lock(&st.store).retranscribe("a").unwrap();
+        lock(&st.store).set_completed("a", true, 5).unwrap();
+        assert_eq!(sync_memo(&st, "a").unwrap(), Outcome::Skipped);
+        assert_eq!(md_files(vault.path()).len(), 1);
+        lock(&st.store).claim_next_job().unwrap();
+        lock(&st.store).complete_job("a", "x", None, "test").unwrap();
+        assert_eq!(sync_memo(&st, "a").unwrap(), Outcome::Written);
+        assert!(std::fs::read_to_string(md_files(vault.path()).remove(0)).unwrap().contains("done: true"));
     }
 
     #[test]

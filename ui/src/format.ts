@@ -22,6 +22,19 @@ export function dayLabel(ts: number, now = Date.now()): string {
   });
 }
 
+/** "Done today", "Done 24 Dec". */
+export function doneLabel(ts: number, now = Date.now()): string {
+  const d = new Date(ts);
+  const today = new Date(now);
+  if (d.toDateString() === today.toDateString()) return "Done today";
+  const date = d.toLocaleDateString(undefined, {
+    day: "numeric",
+    month: "short",
+    year: d.getFullYear() === today.getFullYear() ? undefined : "numeric",
+  });
+  return `Done ${date}`;
+}
+
 export function timeLabel(ts: number): string {
   return new Date(ts).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 }

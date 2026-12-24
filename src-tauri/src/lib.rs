@@ -186,6 +186,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::list_memos,
+            commands::set_done,
             resurface::get_digest,
             resurface::get_remember,
             commands::meaning_status,

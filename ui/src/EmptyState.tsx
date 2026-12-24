@@ -1,4 +1,5 @@
 import { IconBell, IconBook, IconKeyboard, IconMicrophone, IconPencil } from "@tabler/icons-react";
+import type { DoneFilter } from "./api";
 import type { Tab as SettingsTab } from "./Settings";
 import { Waveform } from "./Waveform";
 
@@ -6,13 +7,18 @@ const DEMO_WAVE = [40, 120, 200, 150, 90, 220, 130, 60, 170, 110, 70, 190, 140, 
 
 export function EmptyState({
   searching,
+  filter,
   hotkey,
   openSettings,
 }: {
   searching: boolean;
+  filter: DoneFilter;
   hotkey?: string;
   openSettings: (tab: SettingsTab) => void;
 }) {
+  if (filter === "open") return <div className="empty-search">Nothing open here. All done.</div>;
+  if (filter === "done")
+    return <div className="empty-search">Nothing marked as done yet. Click the circle on a memo when you finish it.</div>;
   if (searching) return <div className="empty-search">No memos match your search.</div>;
   return (
     <div className="empty">

@@ -152,12 +152,12 @@ fn run(app: &AppHandle) -> anyhow::Result<serde_json::Value> {
         st.wake_worker();
         id
     } else {
-        let before = lock(&st.store).list(1, 0, None)?.first().map(|m| m.id.clone());
+        let before = lock(&st.store).list(1, 0, None, None)?.first().map(|m| m.id.clone());
         st.send(Input::Toggle);
         std::thread::sleep(Duration::from_secs(4));
         st.send(Input::Toggle);
         std::thread::sleep(Duration::from_secs(2));
-        let after = lock(&st.store).list(1, 0, None)?.first().map(|m| m.id.clone());
+        let after = lock(&st.store).list(1, 0, None, None)?.first().map(|m| m.id.clone());
         match after {
             Some(a) if Some(&a) != before.as_ref() => a,
             _ => anyhow::bail!("no memo was created by the microphone recording"),

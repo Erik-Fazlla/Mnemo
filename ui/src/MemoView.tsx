@@ -3,7 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { IconBell, IconBellPlus, IconCopy, IconRefresh, IconTrash } from "@tabler/icons-react";
 import { api, audioSrc, type Memo, type MemoDetail } from "./api";
-import { appName, duration, fromLocalInput, fullDate, languageName, preview, reminderLabel, timeLabel, toLocalInput } from "./format";
+import { appName, doneLabel, duration, fromLocalInput, fullDate, languageName, preview, reminderLabel, timeLabel, toLocalInput } from "./format";
+import { DoneCheck } from "./DoneCheck";
 import { Player } from "./Player";
 import { Waveform } from "./Waveform";
 
@@ -122,6 +123,7 @@ export function MemoView({
   memos,
   onSelect,
   onDelete,
+  onToggleDone,
   toast,
   autoFocus,
   onFilterApp,
@@ -130,6 +132,7 @@ export function MemoView({
   memos: Memo[];
   onSelect: (id: string) => void;
   onDelete: (m: Memo) => void;
+  onToggleDone: (m: Memo) => void;
   toast: (t: string) => void;
   autoFocus?: boolean;
   onFilterApp: (appExe: string) => void;
@@ -268,6 +271,14 @@ export function MemoView({
           )}
         </div>
         <div className="memo-actions">
+          {memo.status !== "recording" && (
+            <DoneCheck
+              done={memo.completedAt != null}
+              name="this memo"
+              onToggle={() => onToggleDone(memo)}
+              label={memo.completedAt != null ? doneLabel(memo.completedAt) : "Mark done"}
+            />
+          )}
           {editable && !typed && memo.audioPath && (
             <button className="icon-btn" onClick={retranscribe} title="Transcribe again with your current dictionary, microphone and model settings" aria-label="Transcribe again">
               <IconRefresh size={18} />
@@ -294,7 +305,8 @@ export function MemoView({
 
       {memo.audioPath && <Player src={audioSrc(memo.audioPath)} peaks={memo.peaks} durationMs={memo.durationMs} />}
 
-      {(memo.status === "done" || memo.reminder) && <ReminderCard memo={memo} toast={toast} onChanged={load} />}
+      {/* A done memo never rings, so its reminder is not offered either. */}
+      {memo.completedAt == null && (memo.status === "done" || memo.reminder) && <ReminderCard memo={memo} toast={toast} onChanged={load} />}
 
       {memo.status === "failed" && (
         <div className="callout fail">

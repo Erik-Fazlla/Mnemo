@@ -34,6 +34,7 @@ const memos: Memo[] = [
     edited: false,
     audioPath: "",
     reminder: null,
+    completedAt: null,
     context: null,
   },
   {
@@ -50,6 +51,7 @@ const memos: Memo[] = [
     edited: false,
     audioPath: "",
     reminder: null,
+    completedAt: null,
     context: {
       appExe: "chrome.exe",
       windowTitle: "Dashboard ideas - YouTube - Google Chrome",
@@ -69,6 +71,7 @@ const memos: Memo[] = [
     edited: true,
     audioPath: "",
     reminder: null,
+    completedAt: null,
     context: {
       appExe: "Code.exe",
       windowTitle: "main.rs - Mnemo - Visual Studio Code",
@@ -87,6 +90,7 @@ const memos: Memo[] = [
     edited: false,
     audioPath: "",
     reminder: null,
+    completedAt: null,
     context: { appExe: "chrome.exe", windowTitle: "Gmail - Google Chrome" },
   },
 ];
@@ -131,6 +135,7 @@ if (SHOTS) {
     edited: false,
     audioPath: "",
     reminder: null,
+    completedAt: null,
     context: null,
   });
 }
@@ -144,7 +149,18 @@ export function installDevMock() {
         case "list_memos":
           return EMPTY
             ? []
-            : memos.filter((m) => !a.app || m.context?.appExe === a.app);
+            : memos.filter(
+                (m) =>
+                  (!a.app || m.context?.appExe === a.app) &&
+                  (a.done == null ||
+                    (m.completedAt != null) === Boolean(a.done)),
+              );
+        case "set_done": {
+          const m = memos.find((x) => x.id === a.id);
+          if (m) m.completedAt = a.done ? Number(a.at ?? Date.now()) : null;
+          emit("memos-changed");
+          return null;
+        }
         case "search_memos": {
           const q = String(a.query).toLowerCase();
           const words = memos.filter(
@@ -176,6 +192,13 @@ export function installDevMock() {
               { word: "οδοντίατρο", memos: 2 },
             ],
             reminders: memos.filter((m) => m.reminder).slice(0, 2),
+            done: EMPTY ? 0 : 4,
+            stillOpen: EMPTY
+              ? []
+              : [
+                  { ...memos[1], startedAt: Date.now() - 9 * 86400000 },
+                  { ...memos[2], startedAt: Date.now() - 16 * 86400000 },
+                ],
           };
         case "get_remember":
           return EMPTY
@@ -317,6 +340,7 @@ export function installDevMock() {
             edited: false,
             audioPath: "",
             reminder: null,
+            completedAt: null,
             context: null,
             peaks: null,
           });

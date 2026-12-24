@@ -21,7 +21,12 @@ export interface Memo {
   peaks: number[] | null;
   /** Search results found by meaning (not by the words typed): similarity 0–1. */
   similar?: number;
+  /** When you marked it as done; null = still open. */
+  completedAt: number | null;
 }
+
+/** Which memos the list shows. */
+export type DoneFilter = "all" | "open" | "done";
 
 export interface Digest {
   from: number;
@@ -32,6 +37,10 @@ export interface Digest {
   days: number[];
   topics: { word: string; memos: number }[];
   reminders: Memo[];
+  /** Memos marked as done that week. */
+  done: number;
+  /** The latest memos from before that week that are still open. */
+  stillOpen: Memo[];
 }
 
 export interface Resurfaced {
@@ -171,7 +180,14 @@ export interface RecorderEvent {
 }
 
 export const api = {
-  list: (app?: string) => invoke<Memo[]>("list_memos", { app: app || null }),
+  list: (app?: string, filter: DoneFilter = "all") =>
+    invoke<Memo[]>("list_memos", {
+      app: app || null,
+      done: filter === "all" ? null : filter === "done",
+    }),
+  /** `at` restores an earlier done date (Undo). */
+  setDone: (id: string, done: boolean, at: number | null = null) =>
+    invoke<void>("set_done", { id, done, at }),
   search: (query: string, app?: string) =>
     invoke<Memo[]>("search_memos", { query, app: app || null }),
   digest: (weekOffset: number) => invoke<Digest>("get_digest", { weekOffset }),

@@ -37,6 +37,8 @@ pub struct MemoDto {
     /// Set on search results found by meaning rather than by the words typed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub similar: Option<f32>,
+    /// When the user marked it as done (None = still open).
+    pub completed_at: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -95,6 +97,7 @@ fn dto(st: &AppState, m: Memo, reminder: Option<Reminder>, context: Option<Conte
         error: m.error,
         edited: m.edited_at.is_some(),
         similar: None,
+        completed_at: m.completed_at,
     }
 }
 
@@ -130,11 +133,17 @@ fn app_filter(app: Option<String>) -> Option<String> {
 }
 
 #[tauri::command]
-pub fn list_memos(st: State<AppState>, limit: Option<i64>, offset: Option<i64>, app: Option<String>) -> CmdResult<Vec<MemoDto>> {
+pub fn list_memos(
+    st: State<AppState>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+    app: Option<String>,
+    done: Option<bool>,
+) -> CmdResult<Vec<MemoDto>> {
     let app = app_filter(app);
     let (rows, maps) = {
         let store = lock(&st.store);
-        let rows = store.list(limit.unwrap_or(500), offset.unwrap_or(0), app.as_deref()).map_err(err)?;
+        let rows = store.list(limit.unwrap_or(500), offset.unwrap_or(0), app.as_deref(), done).map_err(err)?;
         (rows, (reminder_map(&store)?, context_map(&store)?))
     };
     Ok(dtos(&st, rows, maps))
@@ -291,6 +300,15 @@ pub fn revert_transcript(app: AppHandle, st: State<AppState>, id: String) -> Cmd
             crate::reminders::sync_from_text(&store, &id, &t);
         }
     }
+    crate::exporter::sync_in_background(&app, &id);
+    let _ = app.emit("memos-changed", ());
+    Ok(())
+}
+
+/// Mark a memo as done, or open again. `at` restores an earlier done date (Undo).
+#[tauri::command]
+pub fn set_done(app: AppHandle, st: State<AppState>, id: String, done: bool, at: Option<i64>) -> CmdResult<()> {
+    lock(&st.store).set_completed(&id, done, at.unwrap_or_else(now_ms)).map_err(err)?;
     crate::exporter::sync_in_background(&app, &id);
     let _ = app.emit("memos-changed", ());
     Ok(())

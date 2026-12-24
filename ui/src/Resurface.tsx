@@ -7,7 +7,7 @@ import {
   IconX,
 } from "@tabler/icons-react";
 import { api, type Digest, type Resurfaced } from "./api";
-import { duration, preview, reminderLabel } from "./format";
+import { dayLabel, duration, preview, reminderLabel } from "./format";
 
 const DISMISS_KEY = "mnemo.rememberDismissed";
 const MEANING_HINT_KEY = "mnemo.meaningHintHidden";
@@ -95,7 +95,8 @@ function rangeLabel(d: Digest): string {
   }).formatRange(new Date(d.from), new Date(d.to - 1));
 }
 
-/** The weekly digest: count, time spoken, memos per day, main topics and reminders. */
+/** The weekly digest: count, time spoken, memos per day, main topics and reminders,
+ *  what got done and what is still open from before. */
 export function DigestDialog({
   onClose,
   onTopic,
@@ -157,8 +158,8 @@ export function DigestDialog({
           </button>
         </div>
 
-        {d && d.count === 0 && <p className="soft">No memos this week.</p>}
-        {d && d.count > 0 && (
+        {d && d.count === 0 && d.done === 0 && <p className="soft">No memos this week.</p>}
+        {d && (d.count > 0 || d.done > 0) && (
           <>
             <div className="digest-stats">
               <div>
@@ -172,6 +173,10 @@ export function DigestDialog({
               <div>
                 <strong className="num">{d.reminders.length}</strong>
                 <span>reminder{d.reminders.length === 1 ? "" : "s"}</span>
+              </div>
+              <div>
+                <strong className="num">{d.done}</strong>
+                <span>done</span>
               </div>
             </div>
 
@@ -229,10 +234,28 @@ export function DigestDialog({
           </>
         )}
 
+        {d && d.stillOpen.length > 0 && (
+          <div>
+            <h3 className="label">Still open from before</h3>
+            <div className="digest-reminders">
+              {d.stillOpen.map((m) => (
+                <button
+                  key={m.id}
+                  className="remember-card"
+                  onClick={() => onOpen(m.id)}
+                >
+                  <span className="remember-when">{dayLabel(m.startedAt)}</span>
+                  <span className="remember-text">{preview(m)}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="modal-actions">
           <span className="spacer" />
           <button className="btn primary" onClick={onClose}>
-            Done
+            Close
           </button>
         </div>
       </div>

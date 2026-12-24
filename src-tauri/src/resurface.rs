@@ -14,6 +14,8 @@ use tauri_plugin_notification::NotificationExt;
 const DAY: i64 = 86_400_000;
 /// Topics shown in the digest.
 const TOPICS: usize = 6;
+/// Older memos still open shown in the digest.
+const STILL_OPEN: i64 = 4;
 /// When the weekly notification is due: Sunday, this hour (local time).
 const DIGEST_HOUR: u32 = 18;
 
@@ -52,14 +54,25 @@ pub struct Digest {
     /// Memos per day, Monday first.
     days: [usize; 7],
     topics: Vec<Topic>,
-    /// Memos of the week that have a reminder.
+    /// Open memos of the week that have a reminder.
     reminders: Vec<MemoDto>,
+    /// Memos marked as done during the week, whenever they were recorded.
+    done: i64,
+    /// The latest memos from before the week that are still open.
+    still_open: Vec<MemoDto>,
 }
 
 fn digest_for(st: &AppState, offset: i64) -> CmdResult<Digest> {
     let monday = week_start(now_ms(), offset.max(0));
     let (from, to) = (midnight(monday), midnight(monday + Days::weeks(1)));
-    let memos = lock(&st.store).in_range(from, to).map_err(err)?;
+    let (memos, done, open) = {
+        let store = lock(&st.store);
+        (
+            store.in_range(from, to).map_err(err)?,
+            store.count_completed(from, to).map_err(err)?,
+            store.open_before(from, STILL_OPEN).map_err(err)?,
+        )
+    };
     let mut days = [0usize; 7];
     for m in &memos {
         if let Some(d) = Local.timestamp_millis_opt(m.started_at).single() {
@@ -71,8 +84,8 @@ fn digest_for(st: &AppState, offset: i64) -> CmdResult<Digest> {
     let spoken_ms = memos.iter().filter_map(|m| m.duration_ms).sum();
     let count = memos.len();
     let all = memo_dtos(st, memos)?;
-    let reminders = all.into_iter().filter(|m| m.reminder.is_some()).collect();
-    Ok(Digest { from, to, count, spoken_ms, days, topics, reminders })
+    let reminders = all.into_iter().filter(|m| m.reminder.is_some() && m.completed_at.is_none()).collect();
+    Ok(Digest { from, to, count, spoken_ms, days, topics, reminders, done, still_open: memo_dtos(st, open)? })
 }
 
 /// The digest of this week (`weekOffset` 0) or an earlier one.
@@ -169,6 +182,9 @@ fn maybe_notify(app: &AppHandle) {
     }
     let title = if offset == 0 { "Your week in Mnemo" } else { "Last week in Mnemo" };
     let mut body = format!("{} memo{}", d.count, if d.count == 1 { "" } else { "s" });
+    if d.done > 0 {
+        body.push_str(&format!(", {} done", d.done));
+    }
     if !d.topics.is_empty() {
         let words: Vec<&str> = d.topics.iter().take(3).map(|t| t.word.as_str()).collect();
         body.push_str(&format!(". Topics: {}", words.join(", ")));

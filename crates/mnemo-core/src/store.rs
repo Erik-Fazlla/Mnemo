@@ -9,7 +9,7 @@ use crate::search;
 
 pub type Result<T> = rusqlite::Result<T>;
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 pub const MAX_AUTO_ATTEMPTS: i64 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +68,8 @@ pub struct Memo {
     pub deleted_at: Option<i64>,
     /// Waveform points (0–255). None = not computed yet; empty = could not be computed.
     pub peaks: Option<Vec<u8>>,
+    /// When the user marked the thought as done. Unrelated to `Status::Done` (= transcribed).
+    pub completed_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,7 +112,7 @@ pub struct Recovery {
 }
 
 const MEMO_COLS: &str = "id, started_at, duration_ms, audio_path, status, transcript, transcript_raw, \
-    language, engine, error, attempts, edited_at, deleted_at, peaks";
+    language, engine, error, attempts, edited_at, deleted_at, peaks, completed_at";
 
 fn memo_from_row(r: &Row) -> Result<Memo> {
     Ok(Memo {
@@ -128,6 +130,7 @@ fn memo_from_row(r: &Row) -> Result<Memo> {
         edited_at: r.get(11)?,
         deleted_at: r.get(12)?,
         peaks: r.get(13)?,
+        completed_at: r.get(14)?,
     })
 }
 
@@ -175,7 +178,8 @@ impl Store {
                     attempts INTEGER NOT NULL DEFAULT 0,
                     edited_at INTEGER,
                     deleted_at INTEGER,
-                    peaks BLOB
+                    peaks BLOB,
+                    completed_at INTEGER
                 );
                 CREATE INDEX memos_started ON memos(started_at DESC);
                 CREATE INDEX memos_status ON memos(status, started_at);
@@ -285,6 +289,15 @@ impl Store {
                      vec BLOB NOT NULL
                  );",
             )?;
+        }
+        if version < 7 {
+            // v7: when the user marked the memo as done (NULL = still open).
+            let has_col: bool = conn
+                .prepare("SELECT 1 FROM pragma_table_info('memos') WHERE name='completed_at'")?
+                .exists([])?;
+            if !has_col {
+                conn.execute_batch("ALTER TABLE memos ADD COLUMN completed_at INTEGER;")?;
+            }
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self { conn })
@@ -475,6 +488,36 @@ impl Store {
         Ok(())
     }
 
+    /// Mark a memo as done at `now`, or open again. Marking it twice keeps the first date.
+    pub fn set_completed(&self, id: &str, done: bool, now: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE memos SET completed_at = CASE WHEN ?2 THEN COALESCE(completed_at, ?3) END WHERE id=?1",
+            params![id, done, now],
+        )?;
+        Ok(())
+    }
+
+    /// Memos marked as done in [from, to), whenever they were recorded, excluding Trash.
+    pub fn count_completed(&self, from: i64, to: i64) -> Result<i64> {
+        self.conn.query_row(
+            "SELECT COUNT(*) FROM memos WHERE deleted_at IS NULL AND completed_at >= ?1 AND completed_at < ?2",
+            params![from, to],
+            |r| r.get(0),
+        )
+    }
+
+    /// Transcribed memos recorded before `before` and not done yet, newest first.
+    pub fn open_before(&self, before: i64, limit: i64) -> Result<Vec<Memo>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {MEMO_COLS} FROM memos
+             WHERE deleted_at IS NULL AND completed_at IS NULL AND status = 'done'
+               AND trim(coalesce(transcript, '')) <> '' AND started_at < ?1
+             ORDER BY started_at DESC LIMIT ?2"
+        ))?;
+        let rows = stmt.query_map(params![before, limit], memo_from_row)?.collect();
+        rows
+    }
+
     pub fn soft_delete(&self, id: &str, now: i64) -> Result<()> {
         self.conn.execute("UPDATE memos SET deleted_at=?2 WHERE id=?1", params![id, now])?;
         Ok(())
@@ -562,13 +605,14 @@ impl Store {
     }
 
     /// Pending reminders due at or before `now`, oldest first, with their memo.
-    /// Reminders of memos in Trash never fire.
+    /// Reminders of memos in Trash or already done never fire.
     pub fn due_reminders(&self, now: i64) -> Result<Vec<(Reminder, Memo)>> {
         let cols = MEMO_COLS.split(", ").map(|c| format!("m.{c}")).collect::<Vec<_>>().join(", ");
         let mut stmt = self.conn.prepare(&format!(
             "SELECT r.memo_id, r.due_at, r.source, r.done_at, {cols} FROM reminders r
              JOIN memos m ON m.id = r.memo_id
-             WHERE r.done_at IS NULL AND r.due_at <= ?1 AND m.deleted_at IS NULL ORDER BY r.due_at"
+             WHERE r.done_at IS NULL AND r.due_at <= ?1 AND m.deleted_at IS NULL
+               AND m.completed_at IS NULL ORDER BY r.due_at"
         ))?;
         let rows = stmt
             .query_map(params![now], |r| {
@@ -588,6 +632,7 @@ impl Store {
                     edited_at: r.get(15)?,
                     deleted_at: r.get(16)?,
                     peaks: r.get(17)?,
+                    completed_at: r.get(18)?,
                 };
                 Ok((rem, memo))
             })?
@@ -611,15 +656,16 @@ impl Store {
     }
 
     /// Library list, newest first, excluding Trash. `app` keeps only memos recorded in that app
-    /// (its exe name, compared without case).
-    pub fn list(&self, limit: i64, offset: i64, app: Option<&str>) -> Result<Vec<Memo>> {
+    /// (its exe name, compared without case); `done` keeps only done (true) or open (false) ones.
+    pub fn list(&self, limit: i64, offset: i64, app: Option<&str>, done: Option<bool>) -> Result<Vec<Memo>> {
         let cols = MEMO_COLS.split(", ").map(|c| format!("m.{c}")).collect::<Vec<_>>().join(", ");
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {cols} FROM memos m LEFT JOIN memo_context c ON c.memo_id = m.id
              WHERE m.deleted_at IS NULL AND (?3 IS NULL OR c.app_exe = ?3 COLLATE NOCASE)
+               AND (?4 IS NULL OR (m.completed_at IS NOT NULL) = ?4)
              ORDER BY m.started_at DESC LIMIT ?1 OFFSET ?2"
         ))?;
-        let rows = stmt.query_map(params![limit, offset, app], memo_from_row)?.collect();
+        let rows = stmt.query_map(params![limit, offset, app, done], memo_from_row)?.collect();
         rows
     }
 
@@ -701,13 +747,14 @@ impl Store {
     }
 
     /// The transcribed memo recorded nearest to `target`, within `window` ms either side
-    /// ("Remember this?"). Trash and memos without text are skipped.
+    /// ("Remember this?"). Trash, memos without text and memos already done are skipped.
     pub fn nearest(&self, target: i64, window: i64) -> Result<Option<Memo>> {
         self.conn
             .query_row(
                 &format!(
                     "SELECT {MEMO_COLS} FROM memos
-                     WHERE deleted_at IS NULL AND status = 'done' AND trim(coalesce(transcript, '')) <> ''
+                     WHERE deleted_at IS NULL AND completed_at IS NULL AND status = 'done'
+                       AND trim(coalesce(transcript, '')) <> ''
                        AND started_at BETWEEN ?1 - ?2 AND ?1 + ?2
                      ORDER BY abs(started_at - ?1) LIMIT 1"
                 ),
@@ -1047,10 +1094,10 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         transcribed(&s, "a", 1, "keep me");
         s.soft_delete("a", 100).unwrap();
-        assert!(s.list(10, 0, None).unwrap().is_empty());
+        assert!(s.list(10, 0, None, None).unwrap().is_empty());
         assert!(s.search("keep", 10, None).unwrap().is_empty());
         s.restore("a").unwrap();
-        assert_eq!(s.list(10, 0, None).unwrap().len(), 1);
+        assert_eq!(s.list(10, 0, None, None).unwrap().len(), 1);
         s.soft_delete("a", 100).unwrap();
         assert!(s.purge_trash(100).unwrap().is_empty(), "not old enough");
         assert_eq!(s.purge_trash(101).unwrap(), ["audio/a.wav"]);
@@ -1101,7 +1148,7 @@ mod tests {
         for (id, at) in [("a", 1), ("c", 3), ("b", 2)] {
             s.create_memo(id, at, "x.wav", None).unwrap();
         }
-        let ids: Vec<_> = s.list(10, 0, None).unwrap().into_iter().map(|m| m.id).collect();
+        let ids: Vec<_> = s.list(10, 0, None, None).unwrap().into_iter().map(|m| m.id).collect();
         assert_eq!(ids, ["c", "b", "a"]);
     }
 
@@ -1192,8 +1239,8 @@ mod tests {
         with_ctx(&s, "c", 3, "three", "Chrome.exe", "z");
         transcribed(&s, "d", 4, "four");
         let ids = |v: Vec<Memo>| v.into_iter().map(|m| m.id).collect::<Vec<_>>();
-        assert_eq!(ids(s.list(10, 0, Some("chrome.exe")).unwrap()), vec!["c", "a"]);
-        assert_eq!(ids(s.list(10, 0, None).unwrap()).len(), 4);
+        assert_eq!(ids(s.list(10, 0, Some("chrome.exe"), None).unwrap()), vec!["c", "a"]);
+        assert_eq!(ids(s.list(10, 0, None, None).unwrap()).len(), 4);
         assert_eq!(ids(s.search("t", 10, Some("CHROME.EXE")).unwrap()), vec!["c"]);
         assert_eq!(s.apps().unwrap(), vec![("Chrome.exe".to_string(), 2), ("Code.exe".to_string(), 1)]);
         s.soft_delete("b", 9).unwrap();
@@ -1261,6 +1308,61 @@ mod tests {
         s.set_peaks("a", &[]).unwrap();
         assert_eq!(s.next_missing_peaks().unwrap(), None);
         assert_eq!(s.get("a").unwrap().unwrap().peaks, Some(vec![]));
+    }
+
+    #[test]
+    fn done_mark_filters_the_list_and_keeps_its_first_date() {
+        let s = Store::open_in_memory().unwrap();
+        transcribed(&s, "a", 1_000, "call the bank");
+        transcribed(&s, "b", 2_000, "fix the door");
+        transcribed(&s, "c", 3_000, "");
+        let ids = |v: Vec<Memo>| v.into_iter().map(|m| m.id).collect::<Vec<_>>();
+        assert_eq!(ids(s.list(10, 0, None, Some(false)).unwrap()), ["c", "b", "a"], "every memo starts open");
+        s.set_completed("a", true, 50).unwrap();
+        s.set_completed("a", true, 90).unwrap();
+        assert_eq!(s.get("a").unwrap().unwrap().completed_at, Some(50));
+        assert_eq!(ids(s.list(10, 0, None, Some(true)).unwrap()), ["a"]);
+        assert_eq!(ids(s.list(10, 0, None, Some(false)).unwrap()), ["c", "b"]);
+        assert_eq!(s.list(10, 0, None, None).unwrap().len(), 3);
+        assert_eq!(ids(s.search("bank", 10, None).unwrap()), ["a"], "search still finds done memos");
+        assert_eq!(ids(s.open_before(3_001, 10).unwrap()), ["b"], "no done or empty memos");
+        assert_eq!((s.count_completed(50, 51).unwrap(), s.count_completed(0, 50).unwrap()), (1, 0));
+        // Transcribing again keeps the mark; undo clears it.
+        s.retranscribe("a").unwrap();
+        s.claim_next_job().unwrap();
+        s.complete_job("a", "call the bank", None, "test").unwrap();
+        assert_eq!(s.get("a").unwrap().unwrap().completed_at, Some(50));
+        s.set_completed("a", false, 99).unwrap();
+        assert_eq!(s.get("a").unwrap().unwrap().completed_at, None);
+    }
+
+    #[test]
+    fn done_memos_are_not_resurfaced_or_reminded() {
+        let s = Store::open_in_memory().unwrap();
+        transcribed(&s, "a", 1_000, "call the bank");
+        s.set_reminder("a", 5_000, "manual").unwrap();
+        s.set_completed("a", true, 2_000).unwrap();
+        assert!(s.due_reminders(6_000).unwrap().is_empty());
+        assert_eq!(s.nearest(1_000, 100).unwrap(), None);
+        s.set_completed("a", false, 3_000).unwrap();
+        assert_eq!(s.due_reminders(6_000).unwrap()[0].1.completed_at, None);
+        assert!(s.nearest(1_000, 100).unwrap().is_some());
+    }
+
+    #[test]
+    fn v6_database_gains_done_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("v6.db");
+        {
+            let s = Store::open(&p).unwrap();
+            transcribed(&s, "a", 1, "old memo");
+            s.conn.execute_batch("ALTER TABLE memos DROP COLUMN completed_at; PRAGMA user_version = 6;").unwrap();
+        }
+        let s = Store::open(&p).unwrap();
+        let a = s.get("a").unwrap().unwrap();
+        assert_eq!((a.transcript.as_deref(), a.completed_at), (Some("old memo"), None));
+        s.set_completed("a", true, 7).unwrap();
+        assert_eq!(s.get("a").unwrap().unwrap().completed_at, Some(7));
     }
 
     #[test]

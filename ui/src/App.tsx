@@ -4,6 +4,7 @@ import {
   api,
   type AppCount,
   type AppStatus,
+  type DoneFilter,
   type Memo,
   type ModelProgress,
   type RecorderEvent,
@@ -26,6 +27,13 @@ import { EmptyState } from "./EmptyState";
 import { Banners } from "./Banners";
 import { MeaningHint } from "./Resurface";
 
+const DONE_FILTER_KEY = "mnemo.doneFilter";
+
+function savedDoneFilter(): DoneFilter {
+  const v = localStorage.getItem(DONE_FILTER_KEY);
+  return v === "open" || v === "done" ? v : "all";
+}
+
 interface Toast {
   id: number;
   text: string;
@@ -36,6 +44,7 @@ export function App() {
   const [memos, setMemos] = useState<Memo[]>([]);
   const [query, setQuery] = useState("");
   const [appFilter, setAppFilter] = useState("");
+  const [doneFilter, setDoneFilter] = useState<DoneFilter>(savedDoneFilter);
   const [apps, setApps] = useState<AppCount[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [status, setStatus] = useState<AppStatus | null>(null);
@@ -74,6 +83,12 @@ export function App() {
   queryRef.current = query;
   const appRef = useRef(appFilter);
   appRef.current = appFilter;
+  const doneRef = useRef(doneFilter);
+  doneRef.current = doneFilter;
+  useEffect(
+    () => localStorage.setItem(DONE_FILTER_KEY, doneFilter),
+    [doneFilter],
+  );
 
   const toast = useCallback((text: string, action?: Toast["action"]) => {
     const id = Date.now() + Math.random();
@@ -91,7 +106,7 @@ export function App() {
     try {
       const app = appRef.current;
       const [rows, st, appList, old] = await Promise.all([
-        q ? api.search(q, app) : api.list(app),
+        q ? api.search(q, app) : api.list(app, doneRef.current),
         api.status(),
         api.apps(),
         q || app
@@ -111,7 +126,7 @@ export function App() {
   useEffect(() => {
     const t = setTimeout(reload, query ? 180 : 0);
     return () => clearTimeout(t);
-  }, [query, appFilter, reload]);
+  }, [query, appFilter, doneFilter, reload]);
 
   useEffect(() => {
     loadMeaning();
@@ -143,6 +158,14 @@ export function App() {
     pinned.current = id;
     setSelectedId(id);
   }, []);
+
+  // Searching or filtering moves on from that memo: the selection follows the list again.
+  const unpin =
+    <T,>(set: (v: T) => void) =>
+    (v: T) => {
+      pinned.current = null;
+      set(v);
+    };
 
   // Keep a valid selection: default to the newest memo.
   useEffect(() => {
@@ -219,8 +242,44 @@ export function App() {
     [toast],
   );
 
+  const toggleDone = useCallback(
+    async (m: Memo) => {
+      const set = async (done: boolean) => {
+        try {
+          await api.setDone(m.id, done, m.completedAt);
+        } catch (e) {
+          toast(String(e));
+          return false;
+        }
+        return true;
+      };
+      const done = m.completedAt == null;
+      // Under Open or Done the memo leaves the list: keep it open on the right, and offer Undo.
+      const leaves =
+        !queryRef.current.trim() &&
+        doneRef.current === (done ? "open" : "done");
+      if (leaves && m.id === selectedId) pinned.current = m.id;
+      if (!(await set(done)) || !leaves) return;
+      // Keyboard users: the button they pressed is about to disappear with its row.
+      const i = memos.findIndex((x) => x.id === m.id);
+      const next = memos[i + 1] ?? memos[i - 1];
+      if (next && document.activeElement?.closest(".row-wrap"))
+        document.getElementById(`memo-${next.id}`)?.focus();
+      toast(done ? "Marked as done" : "Open again", {
+        label: "Undo",
+        run: () => void set(!done),
+      });
+    },
+    [memos, selectedId, toast],
+  );
+
   const newNote = useCallback(async () => {
     setQuery("");
+    // A new note is open, so it would be missing from the Done list.
+    if (doneRef.current === "done") {
+      setDoneFilter("all");
+      doneRef.current = "all";
+    }
     const id = await api.createNote();
     queryRef.current = "";
     await reload(); // the note must be in the list before it is selected, or selection snaps away
@@ -240,11 +299,11 @@ export function App() {
       }
       if (typing || document.querySelector(".modal")) return;
       if (e.key === "Delete" && selectedId) {
+        e.preventDefault();
         const m = memos.find((x) => x.id === selectedId);
-        if (m) {
-          e.preventDefault();
-          remove(m);
-        }
+        // An open memo that has left the list (just marked as done) can be deleted too.
+        if (m) remove(m);
+        else api.get(selectedId).then((d) => d && remove(d));
       }
       if (
         (e.ctrlKey || e.metaKey) &&
@@ -267,7 +326,7 @@ export function App() {
     <div className="app">
       <TopBar
         query={query}
-        setQuery={setQuery}
+        setQuery={unpin(setQuery)}
         searchRef={searchRef}
         recording={recorder.recording}
         hotkey={status?.hotkey}
@@ -304,7 +363,10 @@ export function App() {
           onOpenPinned={openPinned}
           apps={apps}
           appFilter={appFilter}
-          setAppFilter={setAppFilter}
+          setAppFilter={unpin(setAppFilter)}
+          doneFilter={doneFilter}
+          setDoneFilter={unpin(setDoneFilter)}
+          onToggleDone={toggleDone}
           selectedId={selectedId}
           setSelectedId={setSelectedId}
           query={query}
@@ -319,6 +381,7 @@ export function App() {
           empty={
             <EmptyState
               searching={!!query.trim() || !!appFilter}
+              filter={query.trim() ? "all" : doneFilter}
               hotkey={status?.hotkey}
               openSettings={openSettings}
             />
@@ -333,6 +396,7 @@ export function App() {
               memos={memos}
               onSelect={setSelectedId}
               onDelete={remove}
+              onToggleDone={toggleDone}
               toast={toast}
               autoFocus={selectedId === newNoteId}
               onFilterApp={(exe) => {

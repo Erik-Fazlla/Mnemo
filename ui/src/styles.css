@@ -373,6 +373,97 @@ mark {
 .row.selected .row-text {
   color: var(--text);
 }
+/* done mark */
+.row-wrap {
+  position: relative;
+}
+.row-wrap .row {
+  padding-left: 42px;
+}
+.row-wrap .done-check {
+  position: absolute;
+  top: 4px;
+  left: 12px;
+}
+.row-wrap.done .row-text,
+.row-wrap.done .row-wave,
+.row-wrap.done .typed-mark {
+  opacity: 0.65;
+}
+.done-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-ctl);
+  background: none;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.done-check.with-label {
+  padding: 0 12px 0 8px;
+  margin-right: 6px;
+  border: 1px solid var(--line);
+  background: var(--card);
+}
+.done-check.with-label:hover {
+  border-color: var(--good);
+  color: var(--text);
+}
+.done-ring {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid var(--faint);
+  border-radius: 50%;
+  color: transparent;
+  transition: background 120ms var(--ease), border-color 120ms var(--ease), color 120ms var(--ease);
+}
+.done-check:hover .done-ring {
+  border-color: var(--good);
+  color: var(--good);
+}
+.done-check[aria-pressed="true"] .done-ring {
+  border-color: var(--good);
+  background: var(--good);
+  color: var(--bg);
+}
+.chip.good {
+  color: var(--good);
+  background: color-mix(in srgb, var(--good) 14%, transparent);
+}
+.done-filter {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: var(--card);
+}
+.done-filter button {
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+}
+.done-filter button:hover {
+  color: var(--text);
+}
+.done-filter button[aria-pressed="true"] {
+  background: var(--card-raised);
+  color: var(--text);
+  font-weight: 600;
+}
+
 .typed-mark {
   display: inline-flex;
   align-items: center;
@@ -1404,7 +1495,7 @@ mark {
 }
 .digest-stats {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 8px;
 }
 .digest-stats > div {
@@ -1427,6 +1518,7 @@ mark {
   display: grid;
   grid-template-columns: repeat(7, 1fr);
   gap: 6px;
+  flex: none; /* keeps its height when the dialog scrolls */
   height: 92px;
 }
 .digest-day {

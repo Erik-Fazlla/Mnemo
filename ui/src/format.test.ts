@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appName, contextMatches, dayLabel, duration, groupByDay, highlight, normalize } from "./format";
+import { appName, contextMatches, dayLabel, doneLabel, duration, groupByDay, highlight, normalize } from "./format";
 import type { Memo } from "./api";
 
 const memo = (id: string, startedAt: number): Memo => ({
@@ -7,6 +7,7 @@ const memo = (id: string, startedAt: number): Memo => ({
   startedAt,
   durationMs: 1000,
   peaks: null,
+  completedAt: null,
   status: "done",
   transcript: "",
   language: null,
@@ -119,5 +120,17 @@ describe("microphone level", () => {
     expect(levelVerdict(0.03).tone).toBe("ok");
     expect(levelVerdict(0.1).tone).toBe("good");
     expect(levelVerdict(0.8).tone).toBe("ok");
+  });
+});
+
+describe("doneLabel", () => {
+  const now = new Date(2026, 11, 24, 0, 5).getTime();
+  it("says today only for the same calendar day", () => {
+    expect(doneLabel(new Date(2026, 11, 24, 0, 1).getTime(), now)).toBe("Done today");
+    expect(doneLabel(new Date(2026, 11, 23, 23, 59).getTime(), now)).toContain("23");
+  });
+  it("adds the year only for another year", () => {
+    expect(doneLabel(new Date(2026, 0, 3).getTime(), now)).not.toContain("2026");
+    expect(doneLabel(new Date(2025, 0, 3).getTime(), now)).toContain("2025");
   });
 });
