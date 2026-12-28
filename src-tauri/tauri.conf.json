@@ -68,7 +68,6 @@
     "shortDescription": "Private offline voice thought inbox",
     "longDescription": "Press a global hotkey, speak, and Mnemo saves the audio, transcribes it locally and files it in a searchable library.",
     "copyright": "Copyright (c) 2026 Erik Fazlla",
-    "license": "MIT",
     "windows": {
       "nsis": {
         "installMode": "currentUser"

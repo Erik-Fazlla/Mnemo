@@ -3,7 +3,6 @@ name = "mnemo"
 version = "0.4.1"
 description = "Mnemo: private offline voice thought inbox"
 edition.workspace = true
-license.workspace = true
 default-run = "mnemo"
 
 [lib]
