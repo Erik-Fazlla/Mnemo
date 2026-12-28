@@ -145,4 +145,4 @@ Data lives in `%APPDATA%\com.erikfazlla.mnemo` (database, audio, model, settings
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+All rights reserved — see [LICENSE](LICENSE).
