@@ -1,6 +1,6 @@
 [package]
 name = "mnemo"
-version = "0.9.3"
+version = "0.9.4"
 description = "Mnemo: private offline voice thought inbox"
 edition.workspace = true
 default-run = "mnemo"
