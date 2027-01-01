@@ -1,4 +1,4 @@
-//! Tray icon (drawn at runtime, no image assets) and its menu.
+//! Tray icon and its menu.
 
 use crate::state::{lock, AppState, Input};
 use std::sync::atomic::Ordering;
@@ -16,37 +16,12 @@ pub enum TrayState {
     Transcribing,
 }
 
-/// Anti-aliased filled circle with a light ring, 32×32 RGBA.
-fn dot(rgb: [u8; 3]) -> Image<'static> {
-    const S: usize = 32;
-    let mut px = vec![0u8; S * S * 4];
-    let c = (S as f32 - 1.0) / 2.0;
-    for y in 0..S {
-        for x in 0..S {
-            let d = ((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt();
-            let outer = (14.5 - d).clamp(0.0, 1.0);
-            let inner = (11.5 - d).clamp(0.0, 1.0);
-            let i = (y * S + x) * 4;
-            // ring: white at 80% alpha, fill: state colour
-            let (r, g, b) = (
-                rgb[0] as f32 * inner + 255.0 * (1.0 - inner),
-                rgb[1] as f32 * inner + 255.0 * (1.0 - inner),
-                rgb[2] as f32 * inner + 255.0 * (1.0 - inner),
-            );
-            px[i] = r as u8;
-            px[i + 1] = g as u8;
-            px[i + 2] = b as u8;
-            px[i + 3] = (outer * (inner + (1.0 - inner) * 0.8) * 255.0) as u8;
-        }
-    }
-    Image::new_owned(px, S as u32, S as u32)
-}
-
+/// The Mnemo mark, one colour per state (drawn by scripts/make-icons.py).
 fn icon(state: TrayState) -> Image<'static> {
     match state {
-        TrayState::Idle => dot([108, 92, 231]),
-        TrayState::Recording => dot([229, 57, 53]),
-        TrayState::Transcribing => dot([245, 166, 35]),
+        TrayState::Idle => tauri::include_image!("icons/tray-idle.png"),
+        TrayState::Recording => tauri::include_image!("icons/tray-recording.png"),
+        TrayState::Transcribing => tauri::include_image!("icons/tray-transcribing.png"),
     }
 }
 

@@ -32,9 +32,13 @@ export function TopBar({
     <header className="topbar">
       <div className="brand">
         <span className="logo" aria-hidden="true">
-          <i />
-          <i />
-          <i />
+          <svg viewBox="0 0 24 24" fill="currentColor">
+            <rect x="3" y="5" width="2" height="14" rx="1" />
+            <rect x="7" y="6" width="2" height="6" rx="1" />
+            <rect x="11" y="9" width="2" height="6" rx="1" />
+            <rect x="15" y="6" width="2" height="6" rx="1" />
+            <rect x="19" y="5" width="2" height="14" rx="1" />
+          </svg>
         </span>
         Mnemo
       </div>

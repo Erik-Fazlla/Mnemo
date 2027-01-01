@@ -101,27 +101,15 @@ mark {
 .logo {
   width: 24px;
   height: 24px;
-  border-radius: 7px;
-  background: var(--accent);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
+  flex: none;
+  border-radius: 6px;
+  /* Same colours as the app icon (scripts/make-icons.py), in both themes. */
+  background: linear-gradient(135deg, #8f7cff, #4a3ac4);
+  color: #fff;
   box-shadow: 0 0 16px -2px var(--glow);
 }
-.logo i {
-  width: 2.5px;
-  border-radius: 2px;
-  background: var(--accent-text);
-}
-.logo i:nth-child(1) {
-  height: 8px;
-}
-.logo i:nth-child(2) {
-  height: 14px;
-}
-.logo i:nth-child(3) {
-  height: 10px;
+.logo svg {
+  display: block;
 }
 .search {
   flex: 1;
