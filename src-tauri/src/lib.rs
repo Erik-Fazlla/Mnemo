@@ -136,6 +136,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     std::fs::create_dir_all(&paths.audio)?;
+    let updated = updater::just_updated(&paths.data, paths.db.exists());
     let store = Store::open(&paths.db)?;
     let settings = Settings::load(&paths.settings);
     let _ = settings.save(&paths.settings);
@@ -167,7 +168,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         model::find(&id).map(|m| model::is_installed(&st.paths.models, m)).unwrap_or(false)
     };
     let hidden = std::env::args().any(|a| a == "--hidden");
-    if !hidden || !model_ready {
+    if updated {
+        log::info!("first start of this version");
+    }
+    if !hidden || !model_ready || updated {
         show_main(&handle);
     }
     // Catch up on notes missed while the app was closed mid-export (unchanged notes are skipped).
@@ -216,6 +220,9 @@ pub fn run() {
                     // Closing hides to the tray; Quit lives in the tray menu.
                     api.prevent_close();
                     let _ = window.hide();
+                }
+                if let WindowEvent::Focused(true) = event {
+                    updater::window_opened();
                 }
             }
         })

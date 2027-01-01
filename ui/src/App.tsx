@@ -78,6 +78,8 @@ export function App() {
   );
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const [installing, setInstalling] = useState(false);
+  /** "Later" hides a version for a day. */
+  const snoozed = useRef({ version: "", until: 0 });
   const searchRef = useRef<HTMLInputElement>(null);
   const queryRef = useRef(query);
   queryRef.current = query;
@@ -147,7 +149,11 @@ export function App() {
           toast(`Model download failed: ${e.payload.error}`);
       }),
       listen<string>("notice", (e) => toast(e.payload)),
-      listen<UpdateInfo>("update-available", (e) => setUpdate(e.payload)),
+      listen<UpdateInfo>("update-available", (e) => {
+        const s = snoozed.current;
+        if (s.version !== e.payload.version || Date.now() > s.until)
+          setUpdate(e.payload);
+      }),
     ];
     return () => subs.forEach((p) => p.then((un) => un()));
   }, [reload, toast, loadMeaning]);
@@ -340,7 +346,14 @@ export function App() {
       <Banners
         update={update}
         installing={installing}
-        onLater={() => setUpdate(null)}
+        onLater={() => {
+          if (update)
+            snoozed.current = {
+              version: update.version,
+              until: Date.now() + 86_400_000,
+            };
+          setUpdate(null);
+        }}
         onInstall={async () => {
           setInstalling(true);
           try {
