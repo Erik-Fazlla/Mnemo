@@ -28,6 +28,7 @@ and both mixed in one sentence. No account, no cloud, no subscription.
 - **Mark it done.** Click the circle on a memo when you've done what it says. Filter the list by Open or Done;
   done memos stay searchable, and Mnemo stops bringing them up.
 - **Attach screenshots and files.** Paste a screenshot with `Ctrl+V`, drop files on the window or click Attach.
+  Screenshots you take while recording a memo are added to it automatically.
   Mnemo keeps its own copy with the memo, in the backup and, for pictures, in the exported note.
 - **Look back.** A week summary (memos per day, main topics, reminders, what you got done and what is still
   open), an optional Sunday notification, and "Remember this?" with a memo from about a week, a month and a

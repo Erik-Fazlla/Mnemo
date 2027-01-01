@@ -15,6 +15,7 @@ mod recorder;
 mod reminders;
 mod selftest;
 mod settings;
+mod shots;
 mod sound;
 mod state;
 #[doc(hidden)]
@@ -148,6 +149,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         tauri::WebviewWindowBuilder::from_config(&handle, window)?.build()?;
     }
     controller::recover(&handle.state::<AppState>());
+    shots::recover(&handle.state::<AppState>());
     tray::create(&handle)?;
     controller::spawn(handle.clone());
     worker::spawn(handle.clone());

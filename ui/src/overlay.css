@@ -91,6 +91,10 @@ body.overlay-body,
   color: #f6c983;
 }
 
+.pill.shot .hint {
+  color: #4cd39a;
+}
+
 .pill.saved .rec-dot {
   background: #4cd39a;
   animation: none;

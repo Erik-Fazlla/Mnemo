@@ -30,6 +30,8 @@ pub struct Settings {
     pub language: String,
     /// Save the foreground app/window title with each memo.
     pub capture_context: bool,
+    /// Add pictures copied while a memo is being recorded (screenshots) to that memo.
+    pub auto_screenshots: bool,
     /// Id from `model::MODELS`.
     pub model: String,
     /// Before 0.4: one comma-separated text box. Read once and moved into `dictionary`.
@@ -67,6 +69,7 @@ impl Default for Settings {
             dictation_save: false,
             language: "auto".into(),
             capture_context: true,
+            auto_screenshots: true,
             model: crate::model::DEFAULT_MODEL.into(),
             vocabulary: String::new(),
             dictionary: Vec::new(),

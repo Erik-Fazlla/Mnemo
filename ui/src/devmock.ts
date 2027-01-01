@@ -388,6 +388,7 @@ export function installDevMock() {
             dictationSave: false,
             language: "auto",
             captureContext: true,
+            autoScreenshots: true,
             model: "large-v3-turbo-q8_0",
             dictionary: [
               { word: "Obsidian", heard: ["Oxideon"] },
@@ -482,7 +483,7 @@ export function installDevMock() {
 
 /**
  * overlay.html in a browser: ?demo plays a recording (toggle mode) with speech-like levels;
- * add ?quiet for near-silence (the warning appears after 2 s) or ?saved to end it after 3 s.
+ * add ?shot for a screenshot after 1.5 s, ?quiet for near-silence (the warning appears after 2 s) or ?saved to end it after 3 s.
  */
 export function installOverlayDemo() {
   mockWindows("overlay");
@@ -526,6 +527,7 @@ export function installOverlayDemo() {
         }
       }, 2500);
     }
+    if (params.has("shot")) setTimeout(() => emit("screenshot", 1), 1500);
     if (params.has("saved")) {
       setTimeout(() => {
         clearInterval(timer);

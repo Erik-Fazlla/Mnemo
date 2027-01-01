@@ -16,6 +16,8 @@ if (import.meta.env.DEV && !("__TAURI_INTERNALS__" in window)) {
 const BARS = 24;
 /** After this long below QUIET_RMS the pill warns that nothing is being heard. */
 const QUIET_MS = 2000;
+/** How long the pill confirms a screenshot. */
+const SHOT_MS = 2000;
 
 function Overlay() {
   const [rec, setRec] = useState<RecorderEvent>({ recording: false, mode: "hold", startedAt: null });
@@ -28,6 +30,8 @@ function Overlay() {
   /** A dictation's result message ("Didn't catch that", an error). */
   const [message, setMessage] = useState<string | null>(null);
 
+  const [shot, setShot] = useState<{ n: number; at: number } | null>(null);
+
   useEffect(() => {
     const subs = [
       listen<RecorderEvent>("recorder", (e) => {
@@ -39,12 +43,14 @@ function Overlay() {
           setLevels(Array(BARS).fill(0));
           setQuietSince(Date.now());
           setMessage(null);
+          setShot(null);
         }
       }),
       listen<{ message: string | null }>("dictation", (e) => {
         setMessage(e.payload.message);
         setOutcome(e.payload.message ? "writing" : "done");
       }),
+      listen<number>("screenshot", (e) => setShot({ n: e.payload, at: Date.now() })),
       listen<number>("level", (e) => {
         // Speech RMS is small; scale up and compress for a lively waveform.
         const v = Math.min(255, Math.round(Math.sqrt(e.payload * 6) * 255));
@@ -64,8 +70,10 @@ function Overlay() {
   const energy = levels.slice(-6).reduce((a, b) => a + b, 0) / (6 * 255);
   const verb = dictation ? "type" : "save";
   const hint = quiet ? "Can't hear you" : rec.mode === "toggle" ? `Tap to ${verb} · Esc cancels` : `Release to ${verb}`;
+  const shotLabel =
+    shot && now - shot.at < SHOT_MS ? (shot.n === 1 ? "Screenshot added" : `${shot.n} screenshots added`) : null;
   const label =
-    outcome === "saved" ? "Saved" : outcome === "cancelled" ? "Cancelled" : outcome === "writing" || outcome === "done" ? "Writing…" : hint;
+    outcome === "saved" ? "Saved" : outcome === "cancelled" ? "Cancelled" : outcome === "writing" || outcome === "done" ? "Writing…" : (shotLabel ?? hint);
 
   if (message) {
     return (
@@ -83,7 +91,7 @@ function Overlay() {
   return (
     <div className="stage">
       <div
-        className={`pill ${outcome ?? ""} ${quiet ? "quiet" : ""} ${dictation ? "dictation" : ""}`}
+        className={`pill ${outcome ?? ""} ${quiet ? "quiet" : ""} ${dictation ? "dictation" : ""} ${shotLabel ? "shot" : ""}`}
         style={{ ["--energy" as string]: outcome ? "0" : energy.toFixed(2) }}
       >
         <span className="rec-dot">{outcome === "saved" && <IconCheck size={10} stroke={3.5} />}</span>

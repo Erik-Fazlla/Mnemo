@@ -32,6 +32,30 @@ pub fn type_text(_text: &str) -> Outcome {
     Outcome::Failed("typing into other apps is only supported on Windows".into())
 }
 
+/// A picture on the clipboard.
+pub enum Picture {
+    Png(Vec<u8>),
+    /// CF_DIB: a BITMAPINFOHEADER followed by the pixels.
+    Dib(Vec<u8>),
+}
+
+/// Goes up with every change of the clipboard.
+#[cfg(windows)]
+pub fn clipboard_sequence() -> u32 {
+    win::sequence()
+}
+
+/// The sequence number and the picture now on the clipboard. None if the clipboard is busy. Text
+/// that also comes as a picture (cells copied in Excel) doesn't count, nor does anything its app
+/// asks clipboard tools to leave alone, or what Mnemo itself put back after a dictation.
+#[cfg(windows)]
+pub fn read_picture() -> Option<(u32, Option<Picture>)> {
+    win::read_picture()
+}
+
+#[cfg(test)]
+pub use win::{png_format, test_put, test_restore};
+
 #[cfg(windows)]
 mod win {
     use super::*;
@@ -43,11 +67,11 @@ mod win {
     };
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardSequenceNumber,
-        OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+        IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
     };
     use windows_sys::Win32::Foundation::GlobalFree;
     use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
-    use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
+    use windows_sys::Win32::System::Ole::{CF_DIB, CF_UNICODETEXT};
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
     };
@@ -83,8 +107,8 @@ mod win {
         // None = we could not read the old clipboard; then it is never "restored" to empty.
         let saved = Clipboard::open().map(|c| c.save());
         if let Err(e) = put_text(text, true) {
-            if let (Some(saved), Some(c)) = (&saved, Clipboard::open()) {
-                c.restore(saved);
+            if let Some(saved) = &saved {
+                put_back(saved);
             }
             return Outcome::Failed(format!("could not use the clipboard: {e}"));
         }
@@ -95,11 +119,72 @@ mod win {
         std::thread::sleep(Duration::from_millis(PASTE_SETTLE_MS));
         // Put the old clipboard back, unless something else has copied meanwhile.
         if let Some(saved) = saved.filter(|_| unsafe { GetClipboardSequenceNumber() } == ours) {
-            if let Some(c) = Clipboard::open() {
-                c.restore(&saved);
-            }
+            put_back(&saved);
         }
         Outcome::Typed
+    }
+
+    /// Marks the user's old content that Mnemo put back, so it isn't taken for a new copy.
+    const PUT_BACK: &str = "Mnemo put back";
+    /// Larger pictures are not read (8K in 32-bit colour is 127 MB).
+    const PICTURE_LIMIT: usize = 256 * 1024 * 1024;
+
+    fn put_back(saved: &[(u32, Vec<u8>)]) {
+        if let Some(c) = Clipboard::open() {
+            c.restore(saved);
+            let mark = format(PUT_BACK);
+            if mark != 0 && !saved.is_empty() {
+                // SAFETY: the clipboard is open; the handle passes to the system or is freed.
+                unsafe {
+                    if let Some(h) = global_from(&[1]) {
+                        if SetClipboardData(mark, h).is_null() {
+                            GlobalFree(h);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn sequence() -> u32 {
+        // SAFETY: a plain query.
+        unsafe { GetClipboardSequenceNumber() }
+    }
+
+    fn format(name: &str) -> u32 {
+        // SAFETY: a NUL-terminated string that outlives the call.
+        unsafe { RegisterClipboardFormatW(wide(name).as_ptr()) }
+    }
+
+    pub fn png_format() -> u32 {
+        format("PNG")
+    }
+
+    pub fn read_picture() -> Option<(u32, Option<Picture>)> {
+        let c = Clipboard::open()?;
+        let at = sequence();
+        // SAFETY: a plain query.
+        let has = |f: u32| f != 0 && unsafe { IsClipboardFormatAvailable(f) } != 0;
+        let skip = has(format(PUT_BACK))
+            || has(CF_UNICODETEXT as u32)
+            || has(format("ExcludeClipboardContentFromMonitorProcessing"));
+        if skip {
+            return Some((at, None));
+        }
+        let png = c.bytes(png_format()).filter(|b| b.starts_with(b"\x89PNG\r\n\x1a\n")).map(Picture::Png);
+        let picture = png.or_else(|| c.bytes(CF_DIB as u32).map(Picture::Dib));
+        // Reading can make the other app deliver its picture only now, which counts as a change.
+        Some((sequence(), picture))
+    }
+
+    #[cfg(test)]
+    pub fn test_put(formats: &[(u32, Vec<u8>)]) {
+        Clipboard::open().unwrap().restore(formats);
+    }
+
+    #[cfg(test)]
+    pub fn test_restore(formats: &[(u32, Vec<u8>)]) {
+        put_back(formats);
     }
 
     fn leave_on_clipboard(text: &str, why: String) -> Outcome {
@@ -258,6 +343,31 @@ mod win {
                 std::thread::sleep(Duration::from_millis(10));
             }
             None
+        }
+
+        /// One format's bytes, if it is there and not too large.
+        fn bytes(&self, format: u32) -> Option<Vec<u8>> {
+            // SAFETY: the clipboard is open; the handle is checked, locked, copied and unlocked.
+            unsafe {
+                if format == 0 || IsClipboardFormatAvailable(format) == 0 {
+                    return None;
+                }
+                let h = GetClipboardData(format);
+                if h.is_null() {
+                    return None;
+                }
+                let size = GlobalSize(h);
+                if size == 0 || size > PICTURE_LIMIT {
+                    return None;
+                }
+                let p = GlobalLock(h) as *const u8;
+                if p.is_null() {
+                    return None;
+                }
+                let out = std::slice::from_raw_parts(p, size).to_vec();
+                GlobalUnlock(h);
+                Some(out)
+            }
         }
 
         /// Copies every memory-backed format currently on the clipboard.

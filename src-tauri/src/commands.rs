@@ -356,7 +356,7 @@ pub fn set_done(app: AppHandle, st: State<AppState>, id: String, done: bool, at:
     Ok(())
 }
 
-fn attachments_changed(app: &AppHandle, id: &str) {
+pub(crate) fn attachments_changed(app: &AppHandle, id: &str) {
     crate::exporter::sync_in_background(app, id);
     let _ = app.emit("memos-changed", ());
 }

@@ -155,6 +155,8 @@ export interface Settings {
   dictationSave: boolean;
   language: "auto" | "el" | "en";
   captureContext: boolean;
+  /** Pictures copied while a memo records are added to it. */
+  autoScreenshots: boolean;
   model: string;
   dictionary: DictWord[];
   micDevice: string;

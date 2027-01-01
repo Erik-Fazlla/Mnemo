@@ -109,6 +109,7 @@ fn handle(app: &AppHandle, input: Input) {
 
 fn start(app: &AppHandle, kind: Kind, mode: &'static str) -> anyhow::Result<()> {
     let st = app.state::<AppState>();
+    let clipboard = crate::paste::clipboard_sequence();
     let started_at = now_ms();
     let id = ulid::Ulid::new().to_string();
     let ctx = lock(&st.settings).capture_context.then(crate::context::foreground);
@@ -159,6 +160,9 @@ fn start(app: &AppHandle, kind: Kind, mode: &'static str) -> anyhow::Result<()> 
     };
     *lock(&st.active) = Some(Active { kind, id: id.clone(), started_at, ctx, abs_path: abs, recorder });
     st.recording.store(true, Ordering::SeqCst);
+    if kind == Kind::Memo && lock(&st.settings).auto_screenshots {
+        crate::shots::spawn(app, &id, clipboard);
+    }
     st.overlay_gen.fetch_add(1, Ordering::SeqCst);
 
     if let Err(e) = app.global_shortcut().register(ESC) {

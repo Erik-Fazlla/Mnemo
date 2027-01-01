@@ -19,4 +19,17 @@ Plans often need the picture or file they are about. A memo can now hold screens
 - **Export:** images are copied next to the note and embedded; other files are linked, not copied, so a large file
   doesn't end up in a synced vault. Notes edited outside Mnemo are still never touched.
 - **Typed notes** with an attachment but no text are kept and exported.
-- **Not included:** searching text inside images or PDFs; attaching screenshots automatically while recording (0.9.1).
+- **Not included:** searching text inside images or PDFs; attaching screenshots automatically while recording (added in 0.9.3).
+
+## Screenshots while recording (0.9.3)
+
+- While a memo records, a separate thread watches the clipboard (`shots.rs`). Windows' screenshot keys put the
+  picture there; a tool that only saves a file is not seen. Nothing in the recording path waits for it. Pictures are
+  set aside in `screenshots/<memo id>` and added after the audio is saved, or at the next start if Mnemo was closed.
+- Counts: pictures copied after recording started, until 0.7 s after it ended, at most 30.
+- Doesn't count: what was copied before, text that also comes as a picture (Excel cells), the same picture twice in a
+  row, the old clipboard Mnemo puts back after a dictation, and anything marked as off limits to clipboard tools.
+- A cancelled recording goes to Trash without its pictures. Dictation is not watched.
+- Esc still cancels the recording, also while Windows' screenshot selection is open (Mnemo holds that key while it
+  records). The cancelled memo is in Trash.
+- The pill says "Screenshot added". Setting: "Add screenshots automatically", on by default.

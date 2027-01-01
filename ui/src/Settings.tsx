@@ -310,6 +310,12 @@ export function SettingsDialog({
                   checked={s.captureContext}
                   onChange={(v) => set("captureContext", v)}
                 />
+                <Toggle
+                  title="Add screenshots automatically"
+                  help="A screenshot you take while recording a memo is added to it. So is any other picture you copy meanwhile."
+                  checked={s.autoScreenshots}
+                  onChange={(v) => set("autoScreenshots", v)}
+                />
               </section>
 
               <section className="group card">
