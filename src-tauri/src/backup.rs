@@ -165,6 +165,9 @@ pub fn stage(data: &Path, zip_path: &Path) -> Result<Manifest> {
             if entry.is_dir() {
                 continue;
             }
+            if entry.is_symlink() {
+                bail!("the backup contains a link, which Mnemo never writes");
+            }
             // enclosed_name rejects absolute paths and "..": a backup can only write inside `pending`.
             let Some(rel) = entry.enclosed_name() else { bail!("the backup contains an unsafe file name") };
             let top = rel.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()).unwrap_or_default();
@@ -435,9 +438,9 @@ mod tests {
         let out = data.path().join("b.zip");
         backup(data.path(), &out);
         let zip = ZipArchive::new(File::open(&out).unwrap()).unwrap();
-        let names: Vec<_> = zip.file_names().collect();
+        let names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
         assert!(names.iter().all(|n| !n.starts_with("models")), "{names:?}");
-        assert!(names.contains(&MANIFEST) && names.contains(&DB));
+        assert!(names.iter().any(|n| n == MANIFEST) && names.iter().any(|n| n == DB));
     }
 
     #[test]
@@ -487,6 +490,76 @@ mod tests {
         z.finish().unwrap();
         assert!(stage(&d, &evil).is_err());
         assert!(!data.path().join("outside.txt").exists());
+    }
+
+    #[test]
+    fn a_backup_made_by_0_9_0_still_restores() {
+        // Written with zip 2.6.1 and the options Mnemo used until 0.9.0.
+        let data = tempfile::tempdir().unwrap();
+        let d = data.path();
+        let old = d.join("old.zip");
+        std::fs::write(&old, include_bytes!("../tests/fixtures/backup-0.9.0.zip")).unwrap();
+        stage(d, &old).unwrap();
+        assert!(apply_pending_restore(d).unwrap());
+        assert_eq!(std::fs::read(d.join("audio/2026/12/A.ogg")).unwrap(), b"OggS fake audio");
+        let text = std::fs::read_to_string(d.join("attachments/F1/Προσφορά 1.txt")).unwrap();
+        assert_eq!(text, "Σκέψη ".repeat(500));
+        assert!(std::fs::read_to_string(d.join("settings.json")).unwrap().contains("Mouse4"));
+    }
+
+    /// A valid backup plus whatever `add` puts in it.
+    fn crafted(dir: &Path, add: impl FnOnce(&mut ZipWriter<File>)) -> PathBuf {
+        let path = dir.join("crafted.zip");
+        let mut z = ZipWriter::new(File::create(&path).unwrap());
+        z.start_file(MANIFEST, SimpleFileOptions::default()).unwrap();
+        z.write_all(br#"{"format":1,"appVersion":"0.9.0","createdAt":0,"memos":0}"#).unwrap();
+        z.start_file(DB, SimpleFileOptions::default()).unwrap();
+        add(&mut z);
+        z.finish().unwrap();
+        path
+    }
+
+    #[test]
+    fn a_link_in_a_backup_is_refused() {
+        let data = tempfile::tempdir().unwrap();
+        let d = data.path().join("data");
+        let outside = data.path().join("outside");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let evil = crafted(data.path(), |z| {
+            z.add_symlink("audio/link", outside.to_string_lossy(), SimpleFileOptions::default()).unwrap();
+            z.start_file("audio/link/evil.txt", SimpleFileOptions::default()).unwrap();
+            z.write_all(b"x").unwrap();
+        });
+        assert!(stage(&d, &evil).unwrap_err().to_string().contains("link"));
+        assert!(!d.join(PENDING).exists());
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_file_with_two_different_names_cannot_escape() {
+        // "Zip cloaking": the name next to the data differs from the one in the index.
+        let data = tempfile::tempdir().unwrap();
+        let (good, bad): (&[u8], &[u8]) = (b"audio/aaaa.txt", b"../escaped.txt");
+        for cloaked_index in [false, true] {
+            let d = data.path().join(format!("data{cloaked_index}"));
+            std::fs::create_dir_all(&d).unwrap();
+            let evil = crafted(data.path(), |z| {
+                z.start_file("audio/aaaa.txt", SimpleFileOptions::default()).unwrap();
+                z.write_all(b"x").unwrap();
+            });
+            let mut bytes = std::fs::read(&evil).unwrap();
+            let at: Vec<usize> = (0..bytes.len() - good.len()).filter(|&i| bytes[i..].starts_with(good)).collect();
+            assert_eq!(at.len(), 2, "once by the data, once in the index");
+            let i = at[cloaked_index as usize];
+            bytes[i..i + bad.len()].copy_from_slice(bad);
+            std::fs::write(&evil, &bytes).unwrap();
+            let result = stage(&d, &evil);
+            // Only the name in the index counts, and that is the one `stage` checks.
+            assert_eq!(result.is_err(), cloaked_index);
+            assert_eq!(d.join(PENDING).join("audio/aaaa.txt").exists(), !cloaked_index);
+            assert!(!d.join("escaped.txt").exists() && !data.path().join("escaped.txt").exists());
+        }
     }
 
     #[test]
