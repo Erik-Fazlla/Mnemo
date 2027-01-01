@@ -10,7 +10,7 @@ and both mixed in one sentence. No account, no cloud, no subscription.
   <img src="docs/img/library.png" alt="Mnemo's library: memos with their waveforms, grouped by day, a Greek memo open in the waveform player" width="800">
 </p>
 
-**[Download for Windows](https://github.com/Erik-Fazlla/mnemo/releases/latest)** · [Website](https://erik-fazlla.github.io/mnemo/)
+**[Download for Windows](https://github.com/Erik-Fazlla/mnemo/releases/latest)** · [Website](https://erik-fazlla.github.io/Mnemo/)
 
 ## What it does
 
