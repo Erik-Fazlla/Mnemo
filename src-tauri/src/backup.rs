@@ -1,7 +1,7 @@
 //! Backup and restore (Settings → Backup).
 //!
 //! A backup is one .zip: the database (a consistent snapshot, taken while Mnemo runs), the
-//! settings and every recording. Speech models are left out: they are large and download again.
+//! settings, every recording and every attached file. Speech models are left out: they are large and download again.
 //!
 //! Restore never touches the open database. It unpacks and checks the backup into
 //! `restore-pending/`, then Mnemo restarts and swaps it in before opening anything. The data it
@@ -22,6 +22,11 @@ pub const BEFORE_RESTORE: &str = "before-restore";
 const DB: &str = "mnemo.db";
 const SETTINGS: &str = "settings.json";
 const AUDIO: &str = "audio";
+const ATTACHMENTS: &str = "attachments";
+/// Already compressed: deflating these again only costs time.
+const PACKED: &[&str] = &[
+    "ogg", "png", "jpg", "jpeg", "gif", "webp", "avif", "zip", "7z", "rar", "gz", "mp3", "mp4", "mov", "docx", "xlsx",
+];
 /// Marker written last when unpacking; a pending restore without it is incomplete and ignored.
 const READY: &str = ".ready";
 
@@ -40,6 +45,7 @@ pub struct BackupSummary {
     pub path: String,
     pub memos: i64,
     pub recordings: usize,
+    pub attachments: usize,
     pub bytes: u64,
 }
 
@@ -71,7 +77,7 @@ pub fn create(
     snapshot_db(&snap).context("copy the database")?;
 
     let part = out.with_extension("zip.part");
-    let result = (|| -> Result<usize> {
+    let result = (|| -> Result<(usize, usize)> {
         let mut zip = ZipWriter::new(File::create(&part).with_context(|| format!("create {}", part.display()))?);
         let deflate = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).large_file(true);
         let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored).large_file(true);
@@ -94,25 +100,33 @@ pub fn create(
             io::copy(&mut File::open(&settings)?, &mut zip)?;
         }
 
-        let mut audio = Vec::new();
-        files_under(&data.join(AUDIO), &mut audio)?;
-        let mut n = 0;
-        for f in &audio {
+        let mut files = Vec::new();
+        files_under(&data.join(AUDIO), &mut files)?;
+        let recordings = files.len();
+        files_under(&data.join(ATTACHMENTS), &mut files)?;
+        let mut n = (0, 0);
+        for (i, f) in files.iter().enumerate() {
             let rel = f.strip_prefix(data).expect("under data").to_string_lossy().replace('\\', "/");
-            if rel.ends_with(".part") {
+            // Half-made copies. An attached file may itself be called "something.part".
+            let half_made = if i < recordings { ".part" } else { "/copy.part" };
+            if rel.ends_with(half_made) {
                 continue;
             }
-            // Opus is already compressed; deflating it again only costs time.
-            let opts = if rel.ends_with(".ogg") { stored } else { deflate };
+            let ext = f.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            let opts = if PACKED.contains(&ext.as_str()) { stored } else { deflate };
             zip.start_file(rel, opts)?;
             io::copy(&mut File::open(f)?, &mut zip)?;
-            n += 1;
+            if i < recordings {
+                n.0 += 1;
+            } else {
+                n.1 += 1;
+            }
         }
         zip.finish()?.sync_all()?;
         Ok(n)
     })();
     let _ = std::fs::remove_file(&snap);
-    let recordings = match result {
+    let (recordings, attachments) = match result {
         Ok(n) => n,
         Err(e) => {
             let _ = std::fs::remove_file(&part);
@@ -124,6 +138,7 @@ pub fn create(
         path: out.to_string_lossy().into_owned(),
         memos,
         recordings,
+        attachments,
         bytes: std::fs::metadata(out)?.len(),
     })
 }
@@ -153,7 +168,7 @@ pub fn stage(data: &Path, zip_path: &Path) -> Result<Manifest> {
             // enclosed_name rejects absolute paths and "..": a backup can only write inside `pending`.
             let Some(rel) = entry.enclosed_name() else { bail!("the backup contains an unsafe file name") };
             let top = rel.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()).unwrap_or_default();
-            if ![DB, SETTINGS, AUDIO, MANIFEST].contains(&top.as_str()) {
+            if ![DB, SETTINGS, AUDIO, ATTACHMENTS, MANIFEST].contains(&top.as_str()) {
                 continue; // ignore anything Mnemo did not put there
             }
             let dest = pending.join(&rel);
@@ -177,32 +192,98 @@ pub fn stage(data: &Path, zip_path: &Path) -> Result<Manifest> {
     Ok(manifest)
 }
 
-fn move_aside(src: &Path, dest: &Path) -> io::Result<()> {
-    if src.exists() {
-        std::fs::rename(src, dest)?;
+/// In `before-restore` while a swap is under way; gone once it has finished or was undone.
+const SWAPPING: &str = ".swapping";
+/// Next to it once all current data has been moved aside.
+const ASIDE: &str = ".aside";
+/// Everything a restore replaces. Folders first: Windows refuses to move one while a file in it is
+/// open in some app, and then nothing else has been touched yet.
+const REPLACED: [&str; 6] = [ATTACHMENTS, AUDIO, SETTINGS, "mnemo.db-shm", "mnemo.db-wal", DB];
+
+/// Move `from/name` to `to/name` if it exists. Retries briefly: antivirus may hold a new file.
+fn move_item(name: &str, from: &Path, to: &Path) -> Result<()> {
+    let (src, dest) = (from.join(name), to.join(name));
+    if !src.exists() {
+        return Ok(());
     }
-    Ok(())
+    anyhow::ensure!(!dest.exists(), "{} already exists", dest.display());
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(&src, &dest) {
+            Ok(()) => return Ok(()),
+            Err(_) if tries < 5 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            Err(e) => return Err(e).with_context(|| format!("move {name}")),
+        }
+    }
+}
+
+fn clear_markers(before: &Path) {
+    // `.swapping` last: while it exists, `before` is never wiped.
+    let _ = std::fs::remove_file(before.join(ASIDE));
+    let _ = std::fs::remove_file(before.join(SWAPPING));
 }
 
 /// At startup: swap a staged backup in. Returns true if a restore was applied.
+///
+/// If something can't be moved (a file is open in another app), everything is put back and the
+/// restore is dropped. If Mnemo is interrupted half-way, the next start carries on where it
+/// stopped. An error with no database in `data` means neither worked: Mnemo must not start then,
+/// because it would create an empty library. Nothing may create files in `data` before this runs.
 pub fn apply_pending_restore(data: &Path) -> Result<bool> {
     let pending = data.join(PENDING);
+    let before = data.join(BEFORE_RESTORE);
     if !pending.join(READY).exists() {
         if pending.exists() {
             let _ = std::fs::remove_dir_all(&pending); // half-unpacked: never apply
         }
+        clear_markers(&before); // interrupted after the swap had finished
         return Ok(false);
     }
-    let before = data.join(BEFORE_RESTORE);
-    let _ = std::fs::remove_dir_all(&before);
-    std::fs::create_dir_all(&before)?;
-    for name in [DB, "mnemo.db-wal", "mnemo.db-shm", SETTINGS, AUDIO] {
-        move_aside(&data.join(name), &before.join(name)).with_context(|| format!("move {name} aside"))?;
+    if !before.join(SWAPPING).exists() {
+        if before.exists() {
+            std::fs::remove_dir_all(&before).context("clear the previous before-restore folder")?;
+        }
+        std::fs::create_dir_all(&before)?;
+        File::create(before.join(SWAPPING))?.sync_all()?;
     }
-    for name in [DB, SETTINGS, AUDIO] {
-        move_aside(&pending.join(name), &data.join(name)).with_context(|| format!("restore {name}"))?;
+
+    let swap = (|| -> Result<()> {
+        if !before.join(ASIDE).exists() {
+            for name in REPLACED {
+                move_item(name, data, &before)?;
+            }
+            File::create(before.join(ASIDE))?.sync_all()?;
+        }
+        for name in REPLACED {
+            move_item(name, &pending, data)?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = swap {
+        // Put everything back. If that fails too, the markers stay and the next start goes on.
+        if before.join(ASIDE).exists() {
+            for name in REPLACED {
+                // What is missing from `pending` by now has been moved into `data`.
+                if !pending.join(name).exists() {
+                    move_item(name, data, &pending)?;
+                }
+            }
+            std::fs::remove_file(before.join(ASIDE))?;
+        }
+        for name in REPLACED {
+            move_item(name, &before, data)?;
+        }
+        let _ = std::fs::remove_file(pending.join(READY));
+        let _ = std::fs::remove_dir_all(&pending);
+        clear_markers(&before);
+        return Err(e);
     }
-    std::fs::remove_dir_all(&pending)?;
+    std::fs::remove_file(pending.join(READY))?;
+    clear_markers(&before);
+    let _ = std::fs::remove_dir_all(&pending);
     Ok(true)
 }
 
@@ -258,6 +339,93 @@ mod tests {
         assert_eq!(Store::open(&before.join(DB)).unwrap().count().unwrap(), 2);
         assert!(!d.join(PENDING).exists());
         assert!(!apply_pending_restore(d).unwrap(), "applied once");
+    }
+
+    #[test]
+    fn attachments_are_backed_up_and_restored() {
+        let data = tempfile::tempdir().unwrap();
+        let d = data.path();
+        data_with_memo(d, "x");
+        let old = d.join("old.zip");
+        backup(d, &old); // like a backup from before attachments existed
+        std::fs::create_dir_all(d.join("attachments/F1")).unwrap();
+        std::fs::write(d.join("attachments/F1/Προσφορά 1.pdf"), b"pdf").unwrap();
+        std::fs::write(d.join("attachments/F1/video.part"), b"v").unwrap();
+        std::fs::create_dir_all(d.join("attachments/F2")).unwrap();
+        std::fs::write(d.join("attachments/F2/copy.part"), b"half").unwrap();
+        let out = d.join("b.zip");
+        let sum = backup(d, &out);
+        assert_eq!((sum.recordings, sum.attachments), (2, 2));
+        std::fs::remove_file(d.join("attachments/F1/Προσφορά 1.pdf")).unwrap();
+        stage(d, &out).unwrap();
+        assert!(apply_pending_restore(d).unwrap());
+        assert_eq!(std::fs::read(d.join("attachments/F1/Προσφορά 1.pdf")).unwrap(), b"pdf");
+        // An older backup has no attachments: today's are set aside, not mixed in.
+        stage(d, &old).unwrap();
+        assert!(apply_pending_restore(d).unwrap());
+        assert!(!d.join("attachments").exists());
+        assert!(d.join(BEFORE_RESTORE).join("attachments/F1/Προσφορά 1.pdf").exists());
+    }
+
+    /// Data with a staged restore: today's memo and file say "now", the backup's say "then".
+    fn staged(d: &Path) {
+        data_with_memo(d, "then");
+        std::fs::create_dir_all(d.join("attachments/F")).unwrap();
+        std::fs::write(d.join("attachments/F/a.txt"), b"then").unwrap();
+        backup(d, &d.join("b.zip"));
+        Store::open(&d.join(DB)).unwrap().edit_transcript("A", "now", 2).unwrap();
+        std::fs::write(d.join("attachments/F/a.txt"), b"now").unwrap();
+        stage(d, &d.join("b.zip")).unwrap();
+    }
+
+    fn state_of(d: &Path) -> (String, String) {
+        let text = Store::open(&d.join(DB)).unwrap().get("A").unwrap().unwrap().transcript.unwrap();
+        (text, std::fs::read_to_string(d.join("attachments/F/a.txt")).unwrap())
+    }
+
+    #[test]
+    fn a_file_open_in_another_app_cancels_the_restore_and_changes_nothing() {
+        for open in ["attachments/F/a.txt", "audio/2026/12/A.ogg"] {
+            let data = tempfile::tempdir().unwrap();
+            let d = data.path();
+            staged(d);
+            let held = File::open(d.join(open)).unwrap();
+            assert!(apply_pending_restore(d).is_err(), "{open}");
+            assert_eq!(state_of(d), ("now".into(), "now".into()));
+            drop(held);
+            assert!(!apply_pending_restore(d).unwrap(), "not tried again behind the user's back");
+            assert_eq!(state_of(d), ("now".into(), "now".into()));
+            // Choosing the backup again works.
+            stage(d, &d.join("b.zip")).unwrap();
+            assert!(apply_pending_restore(d).unwrap());
+            assert_eq!(state_of(d), ("then".into(), "then".into()));
+            assert_eq!(state_of(&d.join(BEFORE_RESTORE)), ("now".into(), "now".into()));
+        }
+    }
+
+    #[test]
+    fn a_restore_interrupted_at_any_step_is_finished_at_the_next_start() {
+        // Redo the swap by hand up to step `stop`, as if the PC had lost power there.
+        for stop in 0..=REPLACED.len() * 2 {
+            let data = tempfile::tempdir().unwrap();
+            let d = data.path();
+            staged(d);
+            let (pending, before) = (d.join(PENDING), d.join(BEFORE_RESTORE));
+            std::fs::create_dir_all(&before).unwrap();
+            File::create(before.join(SWAPPING)).unwrap();
+            for step in 0..stop {
+                if step < REPLACED.len() {
+                    move_item(REPLACED[step], d, &before).unwrap();
+                } else {
+                    File::create(before.join(ASIDE)).unwrap();
+                    move_item(REPLACED[step - REPLACED.len()], &pending, d).unwrap();
+                }
+            }
+            assert!(apply_pending_restore(d).unwrap(), "step {stop}");
+            assert_eq!(state_of(d), ("then".into(), "then".into()), "step {stop}");
+            assert_eq!(state_of(&before), ("now".into(), "now".into()), "step {stop}");
+            assert!(!apply_pending_restore(d).unwrap());
+        }
     }
 
     #[test]

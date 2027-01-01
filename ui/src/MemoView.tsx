@@ -4,6 +4,7 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { IconBell, IconBellPlus, IconCopy, IconRefresh, IconTrash } from "@tabler/icons-react";
 import { api, audioSrc, type Memo, type MemoDetail } from "./api";
 import { appName, doneLabel, duration, fromLocalInput, fullDate, languageName, preview, reminderLabel, timeLabel, toLocalInput } from "./format";
+import { Attachments, isCopying, type Notify } from "./Attachments";
 import { DoneCheck } from "./DoneCheck";
 import { Player } from "./Player";
 import { Waveform } from "./Waveform";
@@ -133,7 +134,7 @@ export function MemoView({
   onSelect: (id: string) => void;
   onDelete: (m: Memo) => void;
   onToggleDone: (m: Memo) => void;
-  toast: (t: string) => void;
+  toast: Notify;
   autoFocus?: boolean;
   onFilterApp: (appExe: string) => void;
 }) {
@@ -146,8 +147,11 @@ export function MemoView({
   const savedRef = useRef("");
   const loadedRef = useRef(false);
 
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     const m = await api.get(id);
+    if (seq !== loadSeq.current) return; // a newer request superseded this one
     loadedRef.current = true;
     setMemo(m);
     const server = m?.transcript ?? "";
@@ -196,7 +200,7 @@ export function MemoView({
     () => () => {
       if (textRef.current !== savedRef.current) {
         api.updateTranscript(id, textRef.current).catch(() => {});
-      } else if (loadedRef.current && !textRef.current.trim()) {
+      } else if (loadedRef.current && !textRef.current.trim() && !isCopying(id)) {
         // Only after the note was actually shown: React dev mode runs this cleanup right after mount.
         api.discardEmptyNote(id).catch(() => {});
       }
@@ -362,6 +366,10 @@ export function MemoView({
             )}
           </div>
         </div>
+      )}
+
+      {memo.status !== "recording" && memo.status !== "cancelled" && (
+        <Attachments memoId={memo.id} files={memo.files} toast={toast} />
       )}
 
       {sameDay.length > 0 && (

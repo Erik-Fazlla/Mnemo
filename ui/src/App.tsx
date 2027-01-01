@@ -297,7 +297,7 @@ export function App() {
         newNote();
         return;
       }
-      if (typing || document.querySelector(".modal")) return;
+      if (typing || document.querySelector(".modal, dialog[open]")) return;
       if (e.key === "Delete" && selectedId) {
         e.preventDefault();
         const m = memos.find((x) => x.id === selectedId);
@@ -519,6 +519,11 @@ function TrashDialog({
                   <span className="len num">{duration(m.durationMs)}</span>
                   {m.status === "cancelled" && (
                     <span className="chip">Cancelled</span>
+                  )}
+                  {m.attachments > 0 && (
+                    <span className="chip">
+                      {m.attachments} file{m.attachments > 1 ? "s" : ""}
+                    </span>
                   )}
                 </div>
                 <div className="row-text">

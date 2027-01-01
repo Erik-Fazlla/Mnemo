@@ -3,7 +3,7 @@
 use crate::model::{self, ModelInfo};
 use crate::settings::Settings;
 use crate::state::{lock, now_ms, AppState, Input};
-use mnemo_core::store::{Context, Memo, Reminder};
+use mnemo_core::store::{Attachment, Context, Memo, Reminder};
 use std::collections::HashMap;
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,6 +39,8 @@ pub struct MemoDto {
     pub similar: Option<f32>,
     /// When the user marked it as done (None = still open).
     pub completed_at: Option<i64>,
+    /// How many files are attached.
+    pub attachments: i64,
 }
 
 #[derive(Serialize)]
@@ -61,6 +63,33 @@ pub struct MemoDetail {
     #[serde(flatten)]
     pub memo: MemoDto,
     pub transcript_raw: Option<String>,
+    pub files: Vec<AttachmentDto>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentDto {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub size: u64,
+    /// Shown as a picture.
+    pub image: bool,
+    /// The file is no longer in Mnemo's folder.
+    pub missing: bool,
+}
+
+fn attachment_dto(st: &AppState, a: Attachment) -> AttachmentDto {
+    let path = st.paths.resolve(&a.path);
+    let on_disk = std::fs::metadata(&path).ok();
+    AttachmentDto {
+        image: crate::attachments::is_image(&a.name),
+        size: on_disk.as_ref().map_or(a.size.max(0) as u64, |m| m.len()),
+        missing: on_disk.is_none(),
+        path: path.to_string_lossy().into_owned(),
+        id: a.id,
+        name: a.name,
+    }
 }
 
 #[derive(Serialize)]
@@ -76,7 +105,7 @@ impl From<Context> for ContextDto {
     }
 }
 
-fn dto(st: &AppState, m: Memo, reminder: Option<Reminder>, context: Option<Context>) -> MemoDto {
+fn dto(st: &AppState, m: Memo, reminder: Option<Reminder>, context: Option<Context>, attachments: i64) -> MemoDto {
     MemoDto {
         peaks: m.peaks.filter(|p| !p.is_empty()),
         reminder: reminder.map(ReminderDto::from),
@@ -98,7 +127,16 @@ fn dto(st: &AppState, m: Memo, reminder: Option<Reminder>, context: Option<Conte
         edited: m.edited_at.is_some(),
         similar: None,
         completed_at: m.completed_at,
+        attachments,
     }
+}
+
+/// What the list shows besides the memo row itself, by memo id.
+type RowMaps = (HashMap<String, Reminder>, HashMap<String, Context>, HashMap<String, i64>);
+
+fn row_maps(store: &mnemo_core::store::Store) -> CmdResult<RowMaps> {
+    let files = store.attachment_counts().map_err(err)?.into_iter().collect();
+    Ok((reminder_map(store)?, context_map(store)?, files))
 }
 
 fn reminder_map(store: &mnemo_core::store::Store) -> CmdResult<HashMap<String, Reminder>> {
@@ -109,12 +147,13 @@ fn context_map(store: &mnemo_core::store::Store) -> CmdResult<HashMap<String, Co
     Ok(store.contexts().map_err(err)?.into_iter().collect())
 }
 
-fn dtos(st: &AppState, rows: Vec<Memo>, store_rows: (HashMap<String, Reminder>, HashMap<String, Context>)) -> Vec<MemoDto> {
-    let (mut rem, mut ctx) = store_rows;
+fn dtos(st: &AppState, rows: Vec<Memo>, maps: RowMaps) -> Vec<MemoDto> {
+    let (mut rem, mut ctx, files) = maps;
     rows.into_iter()
         .map(|m| {
             let (r, c) = (rem.remove(&m.id), ctx.remove(&m.id));
-            dto(st, m, r, c)
+            let n = files.get(&m.id).copied().unwrap_or(0);
+            dto(st, m, r, c, n)
         })
         .collect()
 }
@@ -123,7 +162,7 @@ fn dtos(st: &AppState, rows: Vec<Memo>, store_rows: (HashMap<String, Reminder>, 
 pub fn memo_dtos(st: &AppState, rows: Vec<Memo>) -> CmdResult<Vec<MemoDto>> {
     let maps = {
         let store = lock(&st.store);
-        (reminder_map(&store)?, context_map(&store)?)
+        row_maps(&store)?
     };
     Ok(dtos(st, rows, maps))
 }
@@ -144,7 +183,7 @@ pub fn list_memos(
     let (rows, maps) = {
         let store = lock(&st.store);
         let rows = store.list(limit.unwrap_or(500), offset.unwrap_or(0), app.as_deref(), done).map_err(err)?;
-        (rows, (reminder_map(&store)?, context_map(&store)?))
+        (rows, row_maps(&store)?)
     };
     Ok(dtos(&st, rows, maps))
 }
@@ -162,7 +201,7 @@ fn search_blocking(st: &AppState, query: &str, app: Option<String>) -> CmdResult
     let (rows, maps) = {
         let store = lock(&st.store);
         let rows = store.search(query, 500, app.as_deref()).map_err(err)?;
-        (rows, (reminder_map(&store)?, context_map(&store)?))
+        (rows, row_maps(&store)?)
     };
     let mut out = dtos(st, rows, maps);
     // Then memos close in meaning that the words didn't find (only with the optional model).
@@ -275,8 +314,10 @@ pub fn get_memo(st: State<AppState>, id: String) -> CmdResult<Option<MemoDetail>
     let context = store.context(&id).map_err(err)?;
     let transcript_raw = m.transcript_raw.clone();
     let reminder = store.reminder(&id).map_err(err)?;
+    let attached = store.attachments(&id).map_err(err)?;
     drop(store);
-    Ok(Some(MemoDetail { memo: dto(&st, m, reminder, context), transcript_raw }))
+    let files: Vec<AttachmentDto> = attached.into_iter().map(|a| attachment_dto(&st, a)).collect();
+    Ok(Some(MemoDetail { memo: dto(&st, m, reminder, context, files.len() as i64), transcript_raw, files }))
 }
 
 #[tauri::command]
@@ -314,6 +355,84 @@ pub fn set_done(app: AppHandle, st: State<AppState>, id: String, done: bool, at:
     Ok(())
 }
 
+fn attachments_changed(app: &AppHandle, id: &str) {
+    crate::exporter::sync_in_background(app, id);
+    let _ = app.emit("memos-changed", ());
+}
+
+/// Copy files (picked or dropped) into Mnemo and attach them to a memo.
+#[tauri::command]
+pub async fn attach_files(
+    app: AppHandle,
+    id: String,
+    paths: Vec<String>,
+    allow_large: bool,
+) -> CmdResult<crate::attachments::Added> {
+    let handle = app.clone();
+    let memo = id.clone();
+    let added = tauri::async_runtime::spawn_blocking(move || {
+        crate::attachments::add_files(&handle.state::<AppState>(), &memo, &paths, allow_large)
+    })
+    .await
+    .map_err(err)?;
+    if added.added > 0 {
+        attachments_changed(&app, &id);
+    }
+    Ok(added)
+}
+
+/// Attach pasted content. The bytes are the request body; the memo id and the (URI-encoded)
+/// file name come as headers.
+#[tauri::command]
+pub async fn attach_pasted(app: AppHandle, request: tauri::ipc::Request<'_>) -> CmdResult<()> {
+    let header = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    let id = header("memo-id");
+    let name = crate::attachments::decode_name(&header("file-name"));
+    let bytes = match request.body() {
+        tauri::ipc::InvokeBody::Raw(b) => b.clone(),
+        // Tauri's fallback channel sends the bytes as a JSON array.
+        tauri::ipc::InvokeBody::Json(v) => serde_json::from_value::<Vec<u8>>(v.clone()).map_err(err)?,
+    };
+    let handle = app.clone();
+    let memo = id.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::attachments::add_bytes(&handle.state::<AppState>(), &memo, &name, &bytes)
+    })
+    .await
+    .map_err(err)?
+    .map_err(|e| format!("{e:#}"))?;
+    attachments_changed(&app, &id);
+    Ok(())
+}
+
+/// Take a file off its memo, or put it back (Undo).
+#[tauri::command]
+pub fn remove_attachment(app: AppHandle, st: State<AppState>, id: String, undo: bool) -> CmdResult<()> {
+    let memo = {
+        let store = lock(&st.store);
+        let a = store.attachment(&id).map_err(err)?.ok_or("This file is no longer in Mnemo.")?;
+        store.set_attachment_removed(&id, (!undo).then(now_ms)).map_err(err)?;
+        a.memo_id
+    };
+    attachments_changed(&app, &memo);
+    Ok(())
+}
+
+/// Open a file in its normal app. False = shown in its folder instead (programs and scripts are
+/// never started, and some files have no app).
+#[tauri::command]
+pub async fn open_attachment(app: AppHandle, id: String) -> CmdResult<bool> {
+    let path = {
+        let st = app.state::<AppState>();
+        let a = lock(&st.store).attachment(&id).map_err(err)?.ok_or("This file is no longer in Mnemo.")?;
+        st.paths.resolve(&a.path)
+    };
+    tauri::async_runtime::spawn_blocking(move || crate::attachments::open(&path))
+        .await
+        .map_err(err)?
+        .map_err(|e| format!("{e:#}"))
+}
+
 #[tauri::command]
 pub fn delete_memo(app: AppHandle, st: State<AppState>, id: String) -> CmdResult<()> {
     lock(&st.store).soft_delete(&id, now_ms()).map_err(err)?;
@@ -324,8 +443,18 @@ pub fn delete_memo(app: AppHandle, st: State<AppState>, id: String) -> CmdResult
 
 #[tauri::command]
 pub fn list_trash(st: State<AppState>) -> CmdResult<Vec<MemoDto>> {
-    let rows = lock(&st.store).list_trash(500).map_err(err)?;
-    Ok(rows.into_iter().map(|m| dto(&st, m, None, None)).collect())
+    let (rows, files) = {
+        let store = lock(&st.store);
+        let files: HashMap<String, i64> = store.attachment_counts().map_err(err)?.into_iter().collect();
+        (store.list_trash(500).map_err(err)?, files)
+    };
+    Ok(rows
+        .into_iter()
+        .map(|m| {
+            let n = files.get(&m.id).copied().unwrap_or(0);
+            dto(&st, m, None, None, n)
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -374,20 +503,30 @@ pub fn create_note(app: AppHandle, st: State<AppState>) -> CmdResult<String> {
     Ok(id)
 }
 
-/// Drop a typed note that was opened but never written in.
+/// Drop a typed note that was opened but never written in and holds no files. Off the UI thread:
+/// it may wait for an export that is copying images.
 #[tauri::command]
-pub fn discard_empty_note(app: AppHandle, st: State<AppState>, id: String) -> CmdResult<()> {
-    let empty_typed = lock(&st.store)
-        .get(&id)
-        .map_err(err)?
-        .map(|m| m.engine.as_deref() == Some("typed") && m.transcript.as_deref().unwrap_or("").trim().is_empty())
-        .unwrap_or(false);
-    if empty_typed {
+pub async fn discard_empty_note(app: AppHandle, id: String) -> CmdResult<()> {
+    let handle = app.clone();
+    let dropped = tauri::async_runtime::spawn_blocking(move || -> CmdResult<bool> {
+        let st = handle.state::<AppState>();
+        let empty_typed = lock(&st.store).get(&id).map_err(err)?.is_some_and(|m| {
+            m.engine.as_deref() == Some("typed") && m.transcript.as_deref().unwrap_or("").trim().is_empty()
+        });
+        if !empty_typed {
+            return Ok(false);
+        }
         // Remove any note an earlier export wrote for it, before the row (and its record) goes.
         if let Err(e) = crate::exporter::sync_memo(&st, &id) {
             log::warn!("export cleanup for {id}: {e:#}");
         }
-        lock(&st.store).discard(&id).map_err(err)?;
+        // Checked again in one step: text or a file may have arrived meanwhile.
+        let dropped = lock(&st.store).discard_if_empty(&id).map_err(err)?;
+        Ok(dropped)
+    })
+    .await
+    .map_err(err)??;
+    if dropped {
         let _ = app.emit("memos-changed", ());
     }
     Ok(())

@@ -13,6 +13,9 @@
 //! - MNEMO_SELFTEST_UPDATE=1: instead, checks GitHub for a newer version and downloads it,
 //!   which verifies its signature (nothing is installed)
 //!
+//! - MNEMO_SELFTEST_ATTACH=1: instead, pastes a picture into a typed note in the real window,
+//!   attaches a file, and checks that both are stored and that the thumbnails load
+//!
 //! Waits for transcription (downloading the model first if needed), writes
 //! `<data>/selftest.json` and exits.
 
@@ -29,6 +32,8 @@ pub fn maybe_spawn(app: &AppHandle) {
     std::thread::spawn(move || {
         let result = if std::env::var_os("MNEMO_SELFTEST_UPDATE").is_some() {
             tauri::async_runtime::block_on(crate::updater::selftest(&app))
+        } else if std::env::var_os("MNEMO_SELFTEST_ATTACH").is_some() {
+            attach(&app)
         } else if std::env::var_os("MNEMO_SELFTEST_MEANING").is_some() {
             meaning(&app)
         } else if let Some(wav) = std::env::var_os("MNEMO_SELFTEST_DICTATION") {
@@ -84,6 +89,81 @@ fn dictation(app: &AppHandle, wav: &std::path::Path) -> anyhow::Result<serde_jso
     std::thread::sleep(Duration::from_secs(1));
     let saved = lock(&st.store).get(&id)?.map(|m| m.transcript);
     Ok(json!({ "ok": !abs.exists(), "id": id, "audioMs": ms, "handledMs": done_ms, "savedAsMemo": saved }))
+}
+
+/// Runs in the library window: opens the memo, pastes a drawn picture, attaches a file, waits for
+/// the thumbnails and reports by writing its findings into the memo's text.
+const ATTACH_JS: &str = r#"(async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const until = async (f) => { for (let i = 0; i < 100; i++) { const v = f(); if (v) return v; await wait(100); } return null; };
+  const invoke = window.__TAURI_INTERNALS__.invoke;
+  const out = {};
+  const blocked = [];
+  document.addEventListener("securitypolicyviolation", (e) => blocked.push(e.blockedURI + " " + e.effectiveDirective));
+  try {
+    (await until(() => document.getElementById("memo-" + ID))).click();
+    await until(() => document.querySelector(".row.selected")?.id === "memo-" + ID && document.querySelector(".files"));
+    await wait(500);
+    const area = document.querySelector(".transcript textarea");
+    out.open = [...document.querySelectorAll(".row.selected")].map((r) => r.id).join();
+    out.dialog = document.querySelector(".modal, dialog[open]")?.textContent;
+    const c = document.createElement("canvas");
+    c.width = 320; c.height = 200;
+    c.getContext("2d").fillRect(0, 0, 320, 200);
+    const blob = await new Promise((r) => c.toBlob(r));
+    const data = new DataTransfer();
+    data.items.add(new File([blob], "image.png", { type: "image/png" }));
+    const paste = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+    area.dispatchEvent(paste);
+    out.pasteHandled = paste.defaultPrevented;
+    out.attach = await invoke("attach_files", { id: ID, paths: [FILE], allowLarge: false });
+    const loaded = () => {
+      const imgs = [...document.querySelectorAll(".thumb img")];
+      imgs.forEach((i) => (i.loading = "eager"));
+      return imgs.length === 2 && imgs.every((i) => i.naturalWidth === 320) && imgs.length;
+    };
+    out.thumbnails = await until(loaded);
+  } catch (e) { out.error = String(e); }
+  out.images = [...document.querySelectorAll(".thumb img")].map((i) => [i.src, i.complete, i.naturalWidth]);
+  out.files = document.querySelector(".files")?.innerText;
+  out.blocked = blocked;
+  out.toasts = [...document.querySelectorAll(".toast")].map((t) => t.textContent);
+  await invoke("update_transcript", { id: ID, text: "REPORT" + JSON.stringify(out) });
+})()"#;
+
+fn attach(app: &AppHandle) -> anyhow::Result<serde_json::Value> {
+    use tauri::Emitter;
+    let st = app.state::<AppState>();
+    std::thread::sleep(Duration::from_secs(3));
+    let id = ulid::Ulid::new().to_string();
+    lock(&st.store).create_text_memo(&id, now_ms(), "attachment self-test")?;
+    app.emit("memos-changed", ())?;
+    let win = app.get_webview_window("main").ok_or_else(|| anyhow::anyhow!("no main window"))?;
+    let t = Instant::now();
+    // The pasted picture is stored first; its bytes then come back as the "file from disk".
+    let file = st.paths.data.join("Δοκιμή [1] #2.svg");
+    let js = |file: &std::path::Path| {
+        ATTACH_JS.replace("ID", &json!(id).to_string()).replace("FILE", &json!(file.to_string_lossy()).to_string())
+    };
+    std::fs::write(&file, r#"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"/>"#)?;
+    win.eval(js(&file))?;
+    let report = loop {
+        let text = lock(&st.store).get(&id)?.and_then(|m| m.transcript).unwrap_or_default();
+        if let Some(r) = text.strip_prefix("REPORT") {
+            break serde_json::from_str::<serde_json::Value>(r)?;
+        }
+        anyhow::ensure!(t.elapsed() < Duration::from_secs(40), "the window did not report back");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let _ = std::fs::remove_file(&file);
+    let stored = lock(&st.store).attachments(&id)?;
+    let on_disk = stored.iter().filter(|a| st.paths.resolve(&a.path).is_file()).count();
+    Ok(json!({
+        "ok": report["thumbnails"] == 2 && on_disk == 2,
+        "window": report,
+        "stored": stored.iter().map(|a| format!("{} ({} bytes)", a.path, a.size)).collect::<Vec<_>>(),
+        "onDisk": on_disk,
+    }))
 }
 
 fn meaning(app: &AppHandle) -> anyhow::Result<serde_json::Value> {

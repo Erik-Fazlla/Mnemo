@@ -158,7 +158,7 @@ export function SettingsDialog({
     try {
       const r = await api.backupNow(path);
       setBackupMsg(
-        `Saved ${r.memos} memos and ${r.recordings} recordings (${bytes(r.bytes)}) to ${r.path}`,
+        `Saved ${r.memos} memos and ${r.recordings} recordings${r.attachments ? ` and ${r.attachments} attached files` : ""} (${bytes(r.bytes)}) to ${r.path}`,
       );
     } catch (e) {
       setBackupMsg(String(e));
@@ -511,8 +511,8 @@ export function SettingsDialog({
                   </button>
                 </div>
                 <small className="help">
-                  A backup is one .zip file with all memos, recordings and
-                  settings. Keep it on a USB stick or in cloud storage. Speech
+                  A backup is one .zip file with all memos, recordings,
+                  attached files and settings. Keep it on a USB stick or in cloud storage. Speech
                   models are not included; they download again.
                 </small>
                 {restore && (
@@ -524,7 +524,7 @@ export function SettingsDialog({
                         {restore.backup.memos} memos)?
                       </strong>{" "}
                       It replaces your current {restore.currentMemos} memos,
-                      recordings and settings. They are not deleted: Mnemo keeps
+                      recordings, attached files and settings. They are not deleted: Mnemo keeps
                       them in the <em>before-restore</em> folder inside its data
                       folder. Mnemo restarts.
                     </p>

@@ -23,6 +23,28 @@ export interface Memo {
   similar?: number;
   /** When you marked it as done; null = still open. */
   completedAt: number | null;
+  /** How many files are attached. */
+  attachments: number;
+}
+
+/** A file or screenshot kept with a memo. */
+export interface Attachment {
+  id: string;
+  name: string;
+  path: string;
+  size: number;
+  /** Shown as a picture. */
+  image: boolean;
+  /** The file is no longer in Mnemo's folder. */
+  missing: boolean;
+}
+
+export interface AttachResult {
+  added: number;
+  /** Not copied: larger than 50 MB, so Mnemo asks first. */
+  large: { path: string; name: string; size: number }[];
+  /** "name: reason" per file. */
+  failed: string[];
 }
 
 /** Which memos the list shows. */
@@ -71,6 +93,7 @@ export interface BackupSummary {
   path: string;
   memos: number;
   recordings: number;
+  attachments: number;
   bytes: number;
 }
 
@@ -93,6 +116,7 @@ export interface Reminder {
 
 export interface MemoDetail extends Memo {
   transcriptRaw: string | null;
+  files: Attachment[];
 }
 
 export interface ModelInfo {
@@ -205,6 +229,18 @@ export const api = {
   updateTranscript: (id: string, text: string) =>
     invoke<void>("update_transcript", { id, text }),
   revertTranscript: (id: string) => invoke<void>("revert_transcript", { id }),
+  attachFiles: (id: string, paths: string[], allowLarge: boolean) =>
+    invoke<AttachResult>("attach_files", { id, paths, allowLarge }),
+  /** The bytes are the request body; headers only carry ASCII. */
+  attachPasted: (id: string, name: string, body: Uint8Array) =>
+    invoke<void>("attach_pasted", body, {
+      headers: { "memo-id": id, "file-name": encodeURIComponent(name) },
+    }),
+  /** `undo` puts it back. */
+  removeAttachment: (id: string, undo = false) =>
+    invoke<void>("remove_attachment", { id, undo }),
+  /** False = shown in its folder instead of opened. */
+  openAttachment: (id: string) => invoke<boolean>("open_attachment", { id }),
   remove: (id: string) => invoke<void>("delete_memo", { id }),
   restore: (id: string) => invoke<void>("restore_memo", { id }),
   trash: () => invoke<Memo[]>("list_trash"),
@@ -230,4 +266,5 @@ export const api = {
   installUpdate: () => invoke<void>("install_update"),
 };
 
+export const fileSrc = (path: string) => convertFileSrc(path);
 export const audioSrc = (path: string) => convertFileSrc(path);

@@ -13,6 +13,8 @@ use std::time::Instant;
 pub struct Paths {
     pub data: PathBuf,
     pub audio: PathBuf,
+    /// Files and screenshots kept with memos.
+    pub attachments: PathBuf,
     /// Dictation clips while they are being transcribed.
     pub dictation: PathBuf,
     pub models: PathBuf,
@@ -25,6 +27,7 @@ impl Paths {
     pub fn new(data: PathBuf) -> Self {
         Self {
             audio: data.join("audio"),
+            attachments: data.join("attachments"),
             dictation: data.join("dictation"),
             models: data.join("models"),
             db: data.join("mnemo.db"),

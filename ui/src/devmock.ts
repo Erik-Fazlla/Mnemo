@@ -2,7 +2,7 @@
 // browser (`npm run dev`). Never loaded inside the Tauri app.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
-import type { Memo } from "./api";
+import type { Attachment, Memo } from "./api";
 
 let micTimer = 0;
 const params = new URLSearchParams(location.search);
@@ -35,6 +35,7 @@ const memos: Memo[] = [
     audioPath: "",
     reminder: null,
     completedAt: null,
+    attachments: 0,
     context: null,
   },
   {
@@ -52,6 +53,7 @@ const memos: Memo[] = [
     audioPath: "",
     reminder: null,
     completedAt: null,
+    attachments: 0,
     context: {
       appExe: "chrome.exe",
       windowTitle: "Dashboard ideas - YouTube - Google Chrome",
@@ -72,6 +74,7 @@ const memos: Memo[] = [
     audioPath: "",
     reminder: null,
     completedAt: null,
+    attachments: 0,
     context: {
       appExe: "Code.exe",
       windowTitle: "main.rs - Mnemo - Visual Studio Code",
@@ -91,6 +94,7 @@ const memos: Memo[] = [
     audioPath: "",
     reminder: null,
     completedAt: null,
+    attachments: 0,
     context: { appExe: "chrome.exe", windowTitle: "Gmail - Google Chrome" },
   },
 ];
@@ -136,9 +140,36 @@ if (SHOTS) {
     audioPath: "",
     reminder: null,
     completedAt: null,
+    attachments: 0,
     context: null,
   });
 }
+
+const picture = (a: string, b: string) =>
+  `data:image/svg+xml,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="960" height="600"><rect width="960" height="600" fill="${a}"/><rect x="60" y="60" width="520" height="44" rx="8" fill="${b}"/><rect x="60" y="140" width="840" height="300" rx="14" fill="#fff" opacity=".85"/><rect x="60" y="480" width="200" height="60" rx="10" fill="${b}"/></svg>`,
+  )}`;
+const mockFile = (name: string, size: number, path = ""): Attachment => ({
+  id: `f${Math.random()}`,
+  name,
+  path,
+  size,
+  image: path.startsWith("data:image") || path.startsWith("blob:"),
+  missing: false,
+});
+/** Files per memo id; the removed ones are kept for Undo. */
+const files: Record<string, (Attachment & { removed?: boolean })[]> =
+  params.has("files")
+    ? {
+        m2: [
+          mockFile("Screenshot 2027-01-01 09.05.07.png", 184_320, picture("#dfe7fb", "#5b4bd6")),
+          mockFile("Σχέδιο dashboard.png", 92_160, picture("#fdf3e1", "#b7791f")),
+          mockFile("Προσφορά πελάτη.pdf", 1_245_184),
+        ],
+      }
+    : {};
+const filesOf = (id: string) => (files[id] ?? []).filter((f) => !f.removed);
+let openId = "";
 
 export function installDevMock() {
   mockWindows("main");
@@ -149,12 +180,46 @@ export function installDevMock() {
         case "list_memos":
           return EMPTY
             ? []
-            : memos.filter(
-                (m) =>
-                  (!a.app || m.context?.appExe === a.app) &&
-                  (a.done == null ||
-                    (m.completedAt != null) === Boolean(a.done)),
-              );
+            : memos
+                .filter(
+                  (m) =>
+                    (!a.app || m.context?.appExe === a.app) &&
+                    (a.done == null ||
+                      (m.completedAt != null) === Boolean(a.done)),
+                )
+                .map((m) => ({ ...m, attachments: filesOf(m.id).length }));
+        case "attach_files": {
+          const paths = (args as { paths: string[] }).paths;
+          const big = a.allowLarge ? [] : paths.filter((p) => /big/.test(p));
+          const ok = paths.filter((p) => !big.includes(p));
+          const name = (p: string) => p.split(/[\\/]/).pop()!;
+          (files[a.id] ??= []).push(...ok.map((p) => mockFile(name(p), 48_200)));
+          emit("memos-changed");
+          return {
+            added: ok.length,
+            large: big.map((path) => ({ path, name: name(path), size: 9e7 })),
+            failed: [],
+          };
+        }
+        case "attach_pasted": {
+          const body = args as unknown as Uint8Array<ArrayBuffer>;
+          const url = URL.createObjectURL(new Blob([body]));
+          (files[openId] ??= []).push(mockFile("Pasted.png", body.length, url));
+          emit("memos-changed");
+          return null;
+        }
+        case "remove_attachment": {
+          const f = Object.values(files).flat().find((x) => x.id === a.id);
+          if (f) f.removed = !a.undo;
+          emit("memos-changed");
+          return null;
+        }
+        case "open_attachment":
+          return true;
+        case "plugin:dialog|message":
+          return "Yes";
+        case "plugin:dialog|ask":
+          return true;
         case "set_done": {
           const m = memos.find((x) => x.id === a.id);
           if (m) m.completedAt = a.done ? Number(a.at ?? Date.now()) : null;
@@ -234,6 +299,7 @@ export function installDevMock() {
             path: String(a.path),
             memos: 4,
             recordings: 3,
+            attachments: 2,
             bytes: 1_234_567,
           };
         case "restore_backup":
@@ -249,12 +315,17 @@ export function installDevMock() {
         case "plugin:dialog|save":
           return "C:/Users/me/Documents/Mnemo backup.zip";
         case "plugin:dialog|open":
+          if ((args as { options?: { multiple?: boolean } }).options?.multiple)
+            return ["C:/Users/me/Documents/notes.docx"];
           return "C:/Users/me/Documents/Mnemo backup.zip";
         case "get_memo": {
           const m = memos.find((x) => x.id === a.id);
+          openId = a.id;
           return m
             ? {
                 ...m,
+                files: filesOf(a.id),
+                attachments: filesOf(a.id).length,
                 transcriptRaw: m.transcript,
               }
             : null;
@@ -341,6 +412,7 @@ export function installDevMock() {
             audioPath: "",
             reminder: null,
             completedAt: null,
+            attachments: 0,
             context: null,
             peaks: null,
           });
@@ -398,7 +470,7 @@ export function installDevMock() {
   (
     window as unknown as { __TAURI_INTERNALS__: Record<string, unknown> }
   ).__TAURI_INTERNALS__.convertFileSrc = (p: string) =>
-    `data:audio/wav;base64,${p}`;
+    /^(data|blob):/.test(p) ? p : `data:audio/wav;base64,${p}`;
 }
 
 /**

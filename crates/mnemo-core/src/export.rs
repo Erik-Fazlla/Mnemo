@@ -19,6 +19,19 @@ pub enum AudioLink<'a> {
     None,
 }
 
+/// A file attached to the memo, as the note should reference it.
+pub enum NoteFile {
+    /// Copied inside the notes folder (path relative to it) and embedded.
+    Image(String),
+    /// Left in Mnemo's data folder: a plain file link.
+    Link { name: String, path: String },
+}
+
+/// A file name that is safe inside an Obsidian `![[...]]` embed.
+pub fn embed_name(name: &str) -> String {
+    name.chars().map(|c| if "[]#^|".contains(c) { '_' } else { c }).collect()
+}
+
 /// "2026-12-07 17.35.12.md": sortable, unique per second, no characters Windows forbids.
 pub fn file_name(stamp: &LocalStamp) -> String {
     format!("{} {}.md", stamp.date, stamp.time.replace(':', "."))
@@ -58,7 +71,7 @@ fn file_url(path: &str) -> String {
     format!("file:///{}", encoded.trim_start_matches('/'))
 }
 
-pub fn render(memo: &Memo, ctx: Option<&Context>, stamp: &LocalStamp, audio: AudioLink) -> String {
+pub fn render(memo: &Memo, ctx: Option<&Context>, stamp: &LocalStamp, audio: AudioLink, files: &[NoteFile]) -> String {
     let mut fm = vec![
         format!("mnemo_id: {}", memo.id),
         format!("created: {}T{}", stamp.date, stamp.time),
@@ -88,7 +101,9 @@ pub fn render(memo: &Memo, ctx: Option<&Context>, stamp: &LocalStamp, audio: Aud
 
     let mut out = format!("---\n{}\n---\n\n", fm.join("\n"));
     let text = memo.transcript.as_deref().unwrap_or("").trim();
-    if text.is_empty() {
+    if text.is_empty() && !files.is_empty() && memo.audio_path.is_empty() {
+        // A typed note that is only a picture or a file.
+    } else if text.is_empty() {
         out.push_str("_(no speech detected)_\n");
     } else {
         out.push_str(text);
@@ -98,6 +113,15 @@ pub fn render(memo: &Memo, ctx: Option<&Context>, stamp: &LocalStamp, audio: Aud
         AudioLink::Embedded(rel) => out.push_str(&format!("\n![[{}]]\n", rel.replace('\\', "/"))),
         AudioLink::External(abs) => out.push_str(&format!("\n[Audio]({})\n", file_url(abs))),
         AudioLink::None => {}
+    }
+    for f in files {
+        match f {
+            NoteFile::Image(rel) => out.push_str(&format!("\n![[{}]]\n", rel.replace('\\', "/"))),
+            NoteFile::Link { name, path } => {
+                let label = name.replace('[', "\\[").replace(']', "\\]");
+                out.push_str(&format!("\n[{label}]({})\n", file_url(path)));
+            }
+        }
     }
     out
 }
@@ -137,7 +161,7 @@ mod tests {
     #[test]
     fn renders_front_matter_transcript_and_embed() {
         let ctx = Context { app_exe: Some("Code.exe".into()), window_title: Some("say \"hi\" \\ there".into()) };
-        let md = render(&memo(), Some(&ctx), &STAMP, AudioLink::Embedded("audio\\01ABC.wav"));
+        let md = render(&memo(), Some(&ctx), &STAMP, AudioLink::Embedded("audio\\01ABC.wav"), &[]);
         assert_eq!(
             md,
             "---\nmnemo_id: 01ABC\ncreated: 2026-12-07T17:35:12\nduration: \"0:41\"\nlanguage: \"el\"\n\
@@ -148,9 +172,9 @@ mod tests {
 
     #[test]
     fn external_audio_link_is_a_file_url() {
-        let md = render(&memo(), None, &STAMP, AudioLink::External(r"C:\Users\me\App Data\a (1).wav"));
+        let md = render(&memo(), None, &STAMP, AudioLink::External(r"C:\Users\me\App Data\a (1).wav"), &[]);
         assert!(md.ends_with("[Audio](file:///C:/Users/me/App%20Data/a%20%281%29.wav)\n"), "{md}");
-        let md = render(&memo(), None, &STAMP, AudioLink::External(r"D:\100% #1\a.wav"));
+        let md = render(&memo(), None, &STAMP, AudioLink::External(r"D:\100% #1\a.wav"), &[]);
         assert!(md.ends_with("[Audio](file:///D:/100%25%20%231/a.wav)\n"), "{md}");
     }
 
@@ -160,18 +184,35 @@ mod tests {
         m.duration_ms = None;
         m.transcript = Some(String::new());
         m.edited_at = Some(5);
-        assert!(!render(&m, None, &STAMP, AudioLink::None).contains("done:"));
+        assert!(!render(&m, None, &STAMP, AudioLink::None, &[]).contains("done:"));
         m.completed_at = Some(6);
-        let md = render(&m, None, &STAMP, AudioLink::None);
+        let md = render(&m, None, &STAMP, AudioLink::None, &[]);
         assert!(!md.contains("duration"));
         assert!(md.contains("edited: true\ndone: true\n"));
         assert!(md.ends_with("_(no speech detected)_\n"));
     }
 
     #[test]
+    fn attached_images_are_embedded_and_other_files_linked() {
+        let files = [
+            NoteFile::Image(format!("attachments/1 {}", embed_name("shot [1]#.png"))),
+            NoteFile::Link { name: "offer [v2].pdf".into(), path: r"C:\d\offer [v2].pdf".into() },
+        ];
+        let md = render(&memo(), None, &STAMP, AudioLink::None, &files);
+        assert!(
+            md.ends_with("dashboard.\n\n![[attachments/1 shot _1__.png]]\n\n[offer \\[v2\\].pdf](file:///C:/d/offer%20[v2].pdf)\n"),
+            "{md}"
+        );
+        let mut m = memo();
+        m.transcript = None;
+        m.audio_path = String::new();
+        assert!(!render(&m, None, &STAMP, AudioLink::None, &files).contains("no speech"));
+    }
+
+    #[test]
     fn newlines_in_window_titles_cannot_break_yaml() {
         let ctx = Context { app_exe: None, window_title: Some("a\nb: c\u{1b}\0d".into()) };
-        let md = render(&memo(), Some(&ctx), &STAMP, AudioLink::None);
+        let md = render(&memo(), Some(&ctx), &STAMP, AudioLink::None, &[]);
         assert!(md.contains("window: \"a b: c  d\"\n"), "{md}");
     }
 }

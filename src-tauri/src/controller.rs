@@ -505,8 +505,10 @@ pub fn recover(st: &AppState) {
     }
     let cutoff = now_ms() - 30 * 86_400_000;
     if let Ok(paths) = store.purge_trash(cutoff) {
-        for rel in paths {
-            let _ = std::fs::remove_file(st.paths.resolve(&rel));
-        }
+        crate::attachments::delete_files(&st.paths, &paths);
+    }
+    // Attachments taken off a memo stay a day, so Undo always has a file to bring back.
+    if let Ok(paths) = store.purge_removed_attachments(now_ms() - 86_400_000) {
+        crate::attachments::delete_files(&st.paths, &paths);
     }
 }

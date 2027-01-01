@@ -9,7 +9,7 @@ use crate::search;
 
 pub type Result<T> = rusqlite::Result<T>;
 
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 pub const MAX_AUTO_ATTEMPTS: i64 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +80,32 @@ pub struct ExportRecord {
     pub hash: String,
     /// Absolute path of the copied audio, if audio is copied into the notes folder.
     pub audio_copy: Option<String>,
+    /// Attached images copied into the notes folder: (absolute path, SHA-256 when copied).
+    pub files: Vec<(String, String)>,
+}
+
+/// A file or screenshot kept with a memo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attachment {
+    pub id: String,
+    pub memo_id: String,
+    /// File name shown to the user.
+    pub name: String,
+    /// Mnemo's own copy, relative to the data folder.
+    pub path: String,
+    pub size: i64,
+    pub added_at: i64,
+}
+
+fn attachment_from_row(r: &Row) -> Result<Attachment> {
+    Ok(Attachment {
+        id: r.get(0)?,
+        memo_id: r.get(1)?,
+        name: r.get(2)?,
+        path: r.get(3)?,
+        size: r.get(4)?,
+        added_at: r.get(5)?,
+    })
 }
 
 /// A memo's reminder. `source` is "auto" (read from the transcript) or "manual" (set in the app);
@@ -299,6 +325,28 @@ impl Store {
                 conn.execute_batch("ALTER TABLE memos ADD COLUMN completed_at INTEGER;")?;
             }
         }
+        if version < 8 {
+            // v8: files and screenshots kept with a memo, and their copies in the notes folder.
+            // `removed_at` = taken off the memo; the file itself is deleted at a later start.
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS attachments(
+                     id TEXT PRIMARY KEY,
+                     memo_id TEXT NOT NULL REFERENCES memos(id) ON DELETE CASCADE,
+                     name TEXT NOT NULL,
+                     path TEXT NOT NULL,
+                     size INTEGER NOT NULL,
+                     added_at INTEGER NOT NULL,
+                     removed_at INTEGER
+                 );
+                 CREATE INDEX IF NOT EXISTS attachments_memo ON attachments(memo_id, added_at);",
+            )?;
+            let has_col: bool = conn
+                .prepare("SELECT 1 FROM pragma_table_info('exports') WHERE name='files'")?
+                .exists([])?;
+            if !has_col {
+                conn.execute_batch("ALTER TABLE exports ADD COLUMN files TEXT NOT NULL DEFAULT '';")?;
+            }
+        }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self { conn })
     }
@@ -342,18 +390,28 @@ impl Store {
     pub fn export_record(&self, memo_id: &str) -> Result<Option<ExportRecord>> {
         self.conn
             .query_row(
-                "SELECT path, hash, audio_copy FROM exports WHERE memo_id=?1",
+                "SELECT path, hash, audio_copy, files FROM exports WHERE memo_id=?1",
                 params![memo_id],
-                |r| Ok(ExportRecord { path: r.get(0)?, hash: r.get(1)?, audio_copy: r.get(2)? }),
+                |r| {
+                    // One "<sha256> <path>" per line; neither can contain a line break.
+                    let files: String = r.get(3)?;
+                    let files = files
+                        .lines()
+                        .filter_map(|l| l.split_once(' ').map(|(h, p)| (p.to_string(), h.to_string())))
+                        .collect();
+                    Ok(ExportRecord { path: r.get(0)?, hash: r.get(1)?, audio_copy: r.get(2)?, files })
+                },
             )
             .optional()
     }
 
     pub fn set_export(&self, memo_id: &str, rec: &ExportRecord) -> Result<()> {
+        let files = rec.files.iter().map(|(p, h)| format!("{h} {p}")).collect::<Vec<_>>().join("\n");
         self.conn.execute(
-            "INSERT INTO exports(memo_id, path, hash, audio_copy) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(memo_id) DO UPDATE SET path=excluded.path, hash=excluded.hash, audio_copy=excluded.audio_copy",
-            params![memo_id, rec.path, rec.hash, rec.audio_copy],
+            "INSERT INTO exports(memo_id, path, hash, audio_copy, files) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(memo_id) DO UPDATE SET path=excluded.path, hash=excluded.hash,
+                 audio_copy=excluded.audio_copy, files=excluded.files",
+            params![memo_id, rec.path, rec.hash, rec.audio_copy, files],
         )?;
         Ok(())
     }
@@ -367,7 +425,9 @@ impl Store {
     pub fn list_done(&self) -> Result<Vec<Memo>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {MEMO_COLS} FROM memos WHERE status='done' AND deleted_at IS NULL
-               AND NOT (engine='typed' AND TRIM(COALESCE(transcript,''))='')
+               AND NOT (engine='typed' AND TRIM(COALESCE(transcript,''))=''
+                        AND NOT EXISTS(SELECT 1 FROM attachments a
+                                       WHERE a.memo_id = memos.id AND a.removed_at IS NULL))
              ORDER BY started_at"
         ))?;
         let rows = stmt.query_map([], memo_from_row)?.collect();
@@ -554,13 +614,89 @@ impl Store {
         Ok(())
     }
 
-    /// Permanently remove trashed memos older than `cutoff`. Returns their audio paths to delete.
+    /// Permanently remove trashed memos older than `cutoff`. Returns the files to delete: their
+    /// audio, then their attachments.
     pub fn purge_trash(&self, cutoff: i64) -> Result<Vec<String>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let attached: Vec<String> = tx
+            .prepare(
+                "SELECT a.path FROM attachments a JOIN memos m ON m.id = a.memo_id
+                 WHERE m.deleted_at IS NOT NULL AND m.deleted_at < ?1",
+            )?
+            .query_map(params![cutoff], |r| r.get(0))?
+            .collect::<Result<_>>()?;
+        let mut paths: Vec<String> = tx
+            .prepare("DELETE FROM memos WHERE deleted_at IS NOT NULL AND deleted_at < ?1 RETURNING audio_path")?
+            .query_map(params![cutoff], |r| r.get(0))?
+            .collect::<Result<_>>()?;
+        tx.commit()?;
+        paths.extend(attached);
+        paths.retain(|p| !p.is_empty()); // typed notes have no audio
+        Ok(paths)
+    }
+
+    /// Add a file to a memo. False (nothing added) if the memo is gone, in Trash or still recording.
+    pub fn add_attachment(&self, a: &Attachment) -> Result<bool> {
+        let n = self.conn.execute(
+            "INSERT INTO attachments(id, memo_id, name, path, size, added_at)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6
+             WHERE EXISTS(SELECT 1 FROM memos WHERE id = ?2 AND deleted_at IS NULL AND status <> 'recording')",
+            params![a.id, a.memo_id, a.name, a.path, a.size, a.added_at],
+        )?;
+        Ok(n == 1)
+    }
+
+    /// A memo's files, in the order they were added.
+    pub fn attachments(&self, memo_id: &str) -> Result<Vec<Attachment>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, memo_id, name, path, size, added_at FROM attachments
+             WHERE memo_id = ?1 AND removed_at IS NULL ORDER BY added_at, id",
+        )?;
+        let rows = stmt.query_map(params![memo_id], attachment_from_row)?.collect();
+        rows
+    }
+
+    pub fn attachment(&self, id: &str) -> Result<Option<Attachment>> {
+        self.conn
+            .query_row(
+                "SELECT id, memo_id, name, path, size, added_at FROM attachments WHERE id = ?1",
+                params![id],
+                attachment_from_row,
+            )
+            .optional()
+    }
+
+    /// Take a file off its memo at `now`, or put it back (None). False if it no longer exists.
+    pub fn set_attachment_removed(&self, id: &str, now: Option<i64>) -> Result<bool> {
+        Ok(self.conn.execute("UPDATE attachments SET removed_at = ?2 WHERE id = ?1", params![id, now])? == 1)
+    }
+
+    /// How many files each memo has (only memos that have any).
+    pub fn attachment_counts(&self) -> Result<Vec<(String, i64)>> {
         let mut stmt = self
             .conn
-            .prepare("DELETE FROM memos WHERE deleted_at IS NOT NULL AND deleted_at < ?1 RETURNING audio_path")?;
-        let paths = stmt.query_map(params![cutoff], |r| r.get(0))?.collect();
-        paths
+            .prepare("SELECT memo_id, COUNT(*) FROM attachments WHERE removed_at IS NULL GROUP BY memo_id")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect();
+        rows
+    }
+
+    /// Drop a typed note with no text and no files. One that held a file taken off a moment ago
+    /// stays too, so Undo still works. True if it was dropped.
+    pub fn discard_if_empty(&self, id: &str) -> Result<bool> {
+        let n = self.conn.execute(
+            "DELETE FROM memos WHERE id = ?1 AND engine = 'typed'
+               AND trim(coalesce(transcript, ''), char(32, 9, 10, 13)) = ''
+               AND NOT EXISTS(SELECT 1 FROM attachments a WHERE a.memo_id = memos.id)",
+            params![id],
+        )?;
+        Ok(n == 1)
+    }
+
+    /// Forget files taken off their memo before `cutoff`. Returns their paths to delete.
+    pub fn purge_removed_attachments(&self, cutoff: i64) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("DELETE FROM attachments WHERE removed_at < ?1 RETURNING path")?;
+        let rows = stmt.query_map(params![cutoff], |r| r.get(0))?.collect();
+        rows
     }
 
     pub fn get(&self, id: &str) -> Result<Option<Memo>> {
@@ -1169,14 +1305,111 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         transcribed(&s, "a", 1, "x");
         assert_eq!(s.export_record("a").unwrap(), None);
-        let r = ExportRecord { path: "D:/v/a.md".into(), hash: "h1".into(), audio_copy: None };
+        let r = ExportRecord { path: "D:/v/a.md".into(), hash: "h1".into(), audio_copy: None, files: vec![] };
         s.set_export("a", &r).unwrap();
-        let r2 = ExportRecord { hash: "h2".into(), ..r };
+        let files = vec![("D:/v/my pic.png".to_string(), "ab".to_string()), ("D:/v/β.png".into(), "cd".into())];
+        let r2 = ExportRecord { hash: "h2".into(), files, ..r };
         s.set_export("a", &r2).unwrap();
         assert_eq!(s.export_record("a").unwrap(), Some(r2));
         assert_eq!(s.list_done().unwrap().len(), 1);
         s.discard("a").unwrap();
         assert_eq!(s.export_record("a").unwrap(), None);
+    }
+
+    fn file(id: &str, memo: &str, at: i64) -> Attachment {
+        Attachment {
+            id: id.into(),
+            memo_id: memo.into(),
+            name: format!("{id}.png"),
+            path: format!("attachments/{id}/{id}.png"),
+            size: 7,
+            added_at: at,
+        }
+    }
+
+    #[test]
+    fn attachments_are_listed_removed_and_put_back() {
+        let s = Store::open_in_memory().unwrap();
+        transcribed(&s, "a", 1, "x");
+        assert!(s.add_attachment(&file("f2", "a", 20)).unwrap());
+        assert!(s.add_attachment(&file("f1", "a", 10)).unwrap());
+        assert_eq!(s.attachments("a").unwrap(), [file("f1", "a", 10), file("f2", "a", 20)]);
+        assert_eq!(s.attachment_counts().unwrap(), [("a".to_string(), 2)]);
+        assert!(s.set_attachment_removed("f1", Some(100)).unwrap());
+        assert_eq!(s.attachments("a").unwrap().len(), 1);
+        assert!(s.purge_removed_attachments(100).unwrap().is_empty(), "not old enough");
+        assert!(s.set_attachment_removed("f1", None).unwrap());
+        assert_eq!(s.attachments("a").unwrap().len(), 2);
+        s.set_attachment_removed("f1", Some(100)).unwrap();
+        assert_eq!(s.purge_removed_attachments(101).unwrap(), ["attachments/f1/f1.png"]);
+        assert!(!s.set_attachment_removed("f1", None).unwrap(), "gone for good");
+        assert_eq!(s.attachments("a").unwrap(), [file("f2", "a", 20)]);
+    }
+
+    #[test]
+    fn a_memo_that_is_recording_trashed_or_missing_takes_no_attachment() {
+        let s = store_with("a", 1);
+        assert!(!s.add_attachment(&file("f", "a", 1)).unwrap(), "recording");
+        s.mark_recorded("a", 1000).unwrap();
+        assert!(s.add_attachment(&file("f", "a", 1)).unwrap());
+        s.soft_delete("a", 5).unwrap();
+        assert!(!s.add_attachment(&file("g", "a", 1)).unwrap(), "in Trash");
+        assert!(!s.add_attachment(&file("g", "nope", 1)).unwrap());
+    }
+
+    #[test]
+    fn only_a_typed_note_without_text_or_files_is_discarded() {
+        let s = Store::open_in_memory().unwrap();
+        transcribed(&s, "voice", 1, "");
+        s.create_text_memo("text", 2, "x").unwrap();
+        s.create_text_memo("empty", 3, " \n").unwrap();
+        s.create_text_memo("pic", 4, "").unwrap();
+        s.add_attachment(&file("f", "pic", 1)).unwrap();
+        for id in ["voice", "text", "pic"] {
+            assert!(!s.discard_if_empty(id).unwrap(), "{id}");
+        }
+        s.set_attachment_removed("f", Some(5)).unwrap();
+        assert!(!s.discard_if_empty("pic").unwrap(), "Undo can still bring the file back");
+        s.purge_removed_attachments(6).unwrap();
+        assert!(s.discard_if_empty("pic").unwrap() && s.discard_if_empty("empty").unwrap());
+        assert_eq!(s.count().unwrap(), 2);
+    }
+
+    #[test]
+    fn attachments_go_and_come_back_with_their_memo() {
+        let s = Store::open_in_memory().unwrap();
+        transcribed(&s, "a", 1, "x");
+        s.create_text_memo("t", 2, "").unwrap();
+        s.add_attachment(&file("f", "a", 1)).unwrap();
+        s.add_attachment(&file("g", "t", 1)).unwrap();
+        assert_eq!(s.list_done().unwrap().len(), 2, "a typed note with only a file is exported");
+        s.soft_delete("a", 100).unwrap();
+        s.restore("a").unwrap();
+        assert_eq!(s.attachments("a").unwrap().len(), 1);
+        s.soft_delete("a", 100).unwrap();
+        s.soft_delete("t", 100).unwrap();
+        let mut purged = s.purge_trash(101).unwrap();
+        purged.sort();
+        assert_eq!(purged, ["attachments/f/f.png", "attachments/g/g.png", "audio/a.wav"]);
+        assert_eq!(s.attachment("f").unwrap(), None);
+    }
+
+    #[test]
+    fn v8_migration_keeps_memos_and_export_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("v7.db");
+        {
+            let s = Store::open(&p).unwrap();
+            transcribed(&s, "a", 1, "x");
+            let rec = ExportRecord { path: "p".into(), hash: "h".into(), audio_copy: None, files: vec![] };
+            s.set_export("a", &rec).unwrap();
+            s.conn
+                .execute_batch("DROP TABLE attachments; ALTER TABLE exports DROP COLUMN files; PRAGMA user_version = 7;")
+                .unwrap();
+        }
+        let s = Store::open(&p).unwrap();
+        assert_eq!(s.export_record("a").unwrap().unwrap().hash, "h");
+        assert!(s.add_attachment(&file("f", "a", 1)).unwrap());
     }
 
     #[test]
@@ -1190,7 +1423,7 @@ mod tests {
         }
         let s = Store::open(&p).unwrap();
         assert_eq!(s.search("old", 10, None).unwrap().len(), 1);
-        s.set_export("a", &ExportRecord { path: "p".into(), hash: "h".into(), audio_copy: None }).unwrap();
+        s.set_export("a", &ExportRecord { path: "p".into(), hash: "h".into(), audio_copy: None, files: vec![] }).unwrap();
         let v: i64 = s.conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
         assert_eq!(v, SCHEMA_VERSION);
     }

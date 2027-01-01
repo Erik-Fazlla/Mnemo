@@ -27,6 +27,8 @@ and both mixed in one sentence. No account, no cloud, no subscription.
   and "how much should I charge", in Greek, English or both. Runs on your PC; without it, search works as before.
 - **Mark it done.** Click the circle on a memo when you've done what it says. Filter the list by Open or Done;
   done memos stay searchable, and Mnemo stops bringing them up.
+- **Attach screenshots and files.** Paste a screenshot with `Ctrl+V`, drop files on the window or click Attach.
+  Mnemo keeps its own copy with the memo, in the backup and, for pictures, in the exported note.
 - **Look back.** A week summary (memos per day, main topics, reminders, what you got done and what is still
   open), an optional Sunday notification, and "Remember this?" with a memo from about a week, a month and a
   year ago.
@@ -69,7 +71,7 @@ Needs Windows 10 or 11, 64-bit, about 2 GB free disk space and 4 GB of RAM.
 with OpenAI's Whisper large-v3-turbo model). The only network traffic is the one-time model download from
 Hugging Face and the update check against GitHub.
 
-**Where are my memos?** In `%APPDATA%\com.erikfazlla.mnemo` (database, recordings, settings). Settings → Open
+**Where are my memos?** In `%APPDATA%\com.erikfazlla.mnemo` (database, recordings, attached files, settings). Settings → Open
 data folder. Backups are a single .zip.
 
 **It got a word wrong.** Add it to Settings → Dictionary, with what Mnemo wrote instead, then click
@@ -139,9 +141,10 @@ The GPU build updates from `latest.json`, the CPU build from `latest-cpu.json`.
 Unattended end-to-end check: `MNEMO_SELFTEST=1` records ~4 s from the microphone, waits for the
 transcript and writes `selftest.json` to the data folder; add `MNEMO_SELFTEST_WAV=<16 kHz mono wav>` to
 transcribe a file instead. `MNEMO_SELFTEST_UPDATE=1` instead checks GitHub for a newer version and
-downloads it, which verifies its signature. Self-test runs may run beside an open Mnemo.
+downloads it, which verifies its signature. `MNEMO_SELFTEST_ATTACH=1` instead pastes a picture and attaches
+a file in the real window. Self-test runs may run beside an open Mnemo.
 
-Data lives in `%APPDATA%\com.erikfazlla.mnemo` (database, audio, model, settings, log).
+Data lives in `%APPDATA%\com.erikfazlla.mnemo` (database, audio, attachments, model, settings, log).
 
 ## License
 

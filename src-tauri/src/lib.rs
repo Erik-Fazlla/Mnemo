@@ -1,3 +1,4 @@
+mod attachments;
 mod backup;
 mod commands;
 mod compress;
@@ -96,20 +97,42 @@ fn register_startup_hotkey(app: &AppHandle, hotkey: &str, dictation: &str) {
     controller::notice(app, &format!("{e:#}. Pick another hotkey in Settings."));
 }
 
+/// A message box for when Mnemo can't start at all.
+fn fatal(text: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (text, title) = (wide(text), wide("Mnemo"));
+    // SAFETY: both strings are NUL-terminated and outlive the call; no owner window.
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_ICONERROR) };
+}
+
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let data = app.path().app_data_dir()?;
     std::fs::create_dir_all(&data)?;
     let paths = Paths::new(data);
-    std::fs::create_dir_all(&paths.audio)?;
     std::fs::create_dir_all(&paths.models)?;
     init_logging(&paths);
     log::info!("Mnemo {} starting, data in {}", env!("CARGO_PKG_VERSION"), paths.data.display());
 
     // A restore chosen in Settings is applied here, before anything opens the database.
+    let mut restore_problem = None;
     match backup::apply_pending_restore(&paths.data) {
         Ok(true) => log::info!("restored a backup; previous data kept in {}", paths.data.join(backup::BEFORE_RESTORE).display()),
         Ok(false) => {}
-        Err(e) => log::error!("restore failed: {e:#}"),
+        Err(e) => {
+            log::error!("restore failed: {e:#}");
+            // Half-swapped and impossible to undo right now: starting would create an empty
+            // library. The data is in before-restore, and the next start carries on.
+            if !paths.db.exists() && paths.data.join(backup::BEFORE_RESTORE).join("mnemo.db").exists() {
+                fatal(&format!(
+                    "Mnemo could not finish restoring a backup ({e:#}).\n\nYour memos are safe. Close any files you opened from Mnemo, then start it again."
+                ));
+                return Err(e.into());
+            }
+            restore_problem = Some(format!(
+                "The backup was not restored and nothing was changed ({e:#}).\n\nClose any files you opened from Mnemo, then restore again."
+            ));
+        }
     }
     std::fs::create_dir_all(&paths.audio)?;
     let store = Store::open(&paths.db)?;
@@ -119,12 +142,22 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(AppState::new(paths, store, settings));
 
     let handle = app.handle().clone();
+    // Only now that the library is open (`create: false` in the config): a window made earlier
+    // could ask for memos too soon, get an error and stay empty.
+    for window in &app.config().app.windows {
+        tauri::WebviewWindowBuilder::from_config(&handle, window)?.build()?;
+    }
     controller::recover(&handle.state::<AppState>());
     tray::create(&handle)?;
     controller::spawn(handle.clone());
     worker::spawn(handle.clone());
 
     register_startup_hotkeys(&handle);
+
+    if let Some(text) = restore_problem {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+        handle.dialog().message(text).title("Mnemo").kind(MessageDialogKind::Warning).show(|_| {});
+    }
 
     let st = handle.state::<AppState>();
     let model_ready = {
@@ -187,6 +220,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::list_memos,
             commands::set_done,
+            commands::attach_files,
+            commands::attach_pasted,
+            commands::remove_attachment,
+            commands::open_attachment,
             resurface::get_digest,
             resurface::get_remember,
             commands::meaning_status,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appName, contextMatches, dayLabel, doneLabel, duration, groupByDay, highlight, normalize } from "./format";
+import { appName, contextMatches, dayLabel, doneLabel, duration, groupByDay, highlight, normalize, pastedName } from "./format";
 import type { Memo } from "./api";
 
 const memo = (id: string, startedAt: number): Memo => ({
@@ -8,6 +8,7 @@ const memo = (id: string, startedAt: number): Memo => ({
   durationMs: 1000,
   peaks: null,
   completedAt: null,
+  attachments: 0,
   status: "done",
   transcript: "",
   language: null,
@@ -132,5 +133,15 @@ describe("doneLabel", () => {
   it("adds the year only for another year", () => {
     expect(doneLabel(new Date(2026, 0, 3).getTime(), now)).not.toContain("2026");
     expect(doneLabel(new Date(2025, 0, 3).getTime(), now)).toContain("2025");
+  });
+});
+
+describe("pastedName", () => {
+  const at = new Date(2027, 0, 1, 9, 5, 7);
+  it("dates screenshots and keeps the name of copied files", () => {
+    expect(pastedName("image.png", "image/png", at)).toBe("Screenshot 2027-01-01 09.05.07.png");
+    expect(pastedName("", "image/jpeg", at)).toBe("Screenshot 2027-01-01 09.05.07.jpg");
+    expect(pastedName("", "image/svg+xml", at)).toBe("Screenshot 2027-01-01 09.05.07.svg");
+    expect(pastedName("Προσφορά.pdf", "application/pdf", at)).toBe("Προσφορά.pdf");
   });
 });

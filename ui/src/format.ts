@@ -50,6 +50,16 @@ export function duration(ms: number | null | undefined): string {
   return `${m}:${String(s % 60).padStart(2, "0")}`;
 }
 
+/** Name for pasted content: screenshots arrive as "image.png", so they get the date and time. */
+export function pastedName(name: string, type: string, now = new Date()): string {
+  if (name && name !== "image.png") return name;
+  const p = (n: number) => String(n).padStart(2, "0");
+  const day = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+  const time = `${p(now.getHours())}.${p(now.getMinutes())}.${p(now.getSeconds())}`;
+  const ext = type === "image/jpeg" ? "jpg" : type.startsWith("image/") ? type.slice(6).replace(/\W.*/, "") : "png";
+  return `Screenshot ${day} ${time}.${ext}`;
+}
+
 export function bytes(n: number): string {
   if (n >= 1e9) return `${(n / 1e9).toFixed(1)} GB`;
   if (n >= 1e6) return `${Math.round(n / 1e6)} MB`;

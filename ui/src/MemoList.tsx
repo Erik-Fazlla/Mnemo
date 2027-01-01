@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { IconBell, IconPencil, IconTrash } from "@tabler/icons-react";
+import { IconBell, IconPaperclip, IconPencil, IconTrash } from "@tabler/icons-react";
 import type { AppCount, AppStatus, DoneFilter, Memo, Resurfaced } from "./api";
 import { DoneCheck, DoneFilterBar } from "./DoneCheck";
 import { RememberStrip } from "./Resurface";
@@ -88,6 +88,16 @@ export function MemoList({
               >
                 <IconBell size={12} aria-hidden="true" />
                 {reminderLabel(m.reminder.dueAt)}
+              </span>
+            )}
+            {m.attachments > 0 && (
+              <span
+                className="clip num"
+                title={`${m.attachments} attached file${m.attachments > 1 ? "s" : ""}`}
+              >
+                <IconPaperclip size={13} aria-hidden="true" />
+                <span className="sr-only">Attached files: </span>
+                {m.attachments}
               </span>
             )}
             {m.context?.appExe && (
@@ -200,6 +210,8 @@ export function MemoList({
 }
 
 export function placeholderText(m: Memo): string {
+  if (m.engine === "typed")
+    return m.attachments ? "Attached files only" : "Empty note";
   switch (m.status) {
     case "recording":
       return "Recording…";
