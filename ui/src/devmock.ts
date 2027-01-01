@@ -290,10 +290,17 @@ export function installDevMock() {
         case "list_apps":
           return EMPTY
             ? []
-            : [
-                { appExe: "chrome.exe", count: 2 },
-                { appExe: "Code.exe", count: 1 },
-              ];
+            : Object.entries(
+                memos
+                  .filter((m) => a.done == null || (m.completedAt != null) === Boolean(a.done))
+                  .reduce<Record<string, number>>((n, m) => {
+                    const app = m.context?.appExe;
+                    if (app) n[app] = (n[app] ?? 0) + 1;
+                    return n;
+                  }, {}),
+              )
+                .map(([appExe, count]) => ({ appExe, count }))
+                .sort((x, y) => y.count - x.count);
         case "backup_now":
           return {
             path: String(a.path),

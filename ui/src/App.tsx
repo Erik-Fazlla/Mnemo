@@ -108,7 +108,8 @@ export function App() {
       const [rows, st, appList, old] = await Promise.all([
         q ? api.search(q, app) : api.list(app, doneRef.current),
         api.status(),
-        api.apps(),
+        // A search looks through open and done memos alike.
+        api.apps(q ? "all" : doneRef.current),
         q || app
           ? Promise.resolve([] as Resurfaced[])
           : api.remember().catch(() => [] as Resurfaced[]),

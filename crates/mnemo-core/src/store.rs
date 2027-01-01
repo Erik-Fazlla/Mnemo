@@ -943,13 +943,15 @@ impl Store {
     }
 
     /// Apps memos were recorded in (outside Trash), most used first, with their memo counts.
-    pub fn apps(&self) -> Result<Vec<(String, i64)>> {
+    /// `done` counts only open (false) or done (true) memos, like `list`.
+    pub fn apps(&self, done: Option<bool>) -> Result<Vec<(String, i64)>> {
         let mut stmt = self.conn.prepare(
             "SELECT MIN(c.app_exe), COUNT(*) AS n FROM memo_context c JOIN memos m ON m.id = c.memo_id
              WHERE m.deleted_at IS NULL AND c.app_exe IS NOT NULL AND c.app_exe <> ''
+               AND (?1 IS NULL OR (m.completed_at IS NOT NULL) = ?1)
              GROUP BY LOWER(c.app_exe) ORDER BY n DESC, LOWER(c.app_exe)",
         )?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect();
+        let rows = stmt.query_map(params![done], |r| Ok((r.get(0)?, r.get(1)?)))?.collect();
         rows
     }
 
@@ -1475,9 +1477,15 @@ mod tests {
         assert_eq!(ids(s.list(10, 0, Some("chrome.exe"), None).unwrap()), vec!["c", "a"]);
         assert_eq!(ids(s.list(10, 0, None, None).unwrap()).len(), 4);
         assert_eq!(ids(s.search("t", 10, Some("CHROME.EXE")).unwrap()), vec!["c"]);
-        assert_eq!(s.apps().unwrap(), vec![("Chrome.exe".to_string(), 2), ("Code.exe".to_string(), 1)]);
+        let (chrome, code) = ("Chrome.exe".to_string(), "Code.exe".to_string());
+        assert_eq!(s.apps(None).unwrap(), vec![(chrome.clone(), 2), (code.clone(), 1)]);
+        assert_eq!(s.apps(Some(true)).unwrap(), vec![]);
+        s.set_completed("c", true, 9).unwrap();
+        assert_eq!(s.apps(Some(true)).unwrap(), vec![(chrome.clone(), 1)]);
+        assert_eq!(s.apps(Some(false)).unwrap(), vec![("chrome.exe".to_string(), 1), (code, 1)]);
+        assert_eq!(s.apps(None).unwrap().len(), 2);
         s.soft_delete("b", 9).unwrap();
-        assert_eq!(s.apps().unwrap().len(), 1, "apps of trashed memos are not offered");
+        assert_eq!(s.apps(None).unwrap().len(), 1, "apps of trashed memos are not offered");
         assert_eq!(s.contexts().unwrap().len(), 2);
     }
 

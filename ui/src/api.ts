@@ -203,11 +203,13 @@ export interface RecorderEvent {
   outcome?: "saved" | "cancelled" | "writing";
 }
 
+const doneArg = (f: DoneFilter) => (f === "all" ? null : f === "done");
+
 export const api = {
   list: (app?: string, filter: DoneFilter = "all") =>
     invoke<Memo[]>("list_memos", {
       app: app || null,
-      done: filter === "all" ? null : filter === "done",
+      done: doneArg(filter),
     }),
   /** `at` restores an earlier done date (Undo). */
   setDone: (id: string, done: boolean, at: number | null = null) =>
@@ -219,7 +221,8 @@ export const api = {
   meaningStatus: () => invoke<MeaningStatus>("meaning_status"),
   downloadMeaning: () => invoke<void>("download_meaning"),
   removeMeaning: () => invoke<void>("remove_meaning"),
-  apps: () => invoke<AppCount[]>("list_apps"),
+  apps: (filter: DoneFilter = "all") =>
+    invoke<AppCount[]>("list_apps", { done: doneArg(filter) }),
   backupNow: (path: string) => invoke<BackupSummary>("backup_now", { path }),
   restoreBackup: (path: string) =>
     invoke<RestorePreview>("restore_backup", { path }),

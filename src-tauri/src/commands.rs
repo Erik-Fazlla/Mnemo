@@ -301,9 +301,10 @@ pub struct AppCount {
 }
 
 /// Apps memos were recorded in, most used first (for the library's app filter).
+/// `done`: count only open (false) or done (true) memos.
 #[tauri::command]
-pub fn list_apps(st: State<AppState>) -> CmdResult<Vec<AppCount>> {
-    let apps = lock(&st.store).apps().map_err(err)?;
+pub fn list_apps(st: State<AppState>, done: Option<bool>) -> CmdResult<Vec<AppCount>> {
+    let apps = lock(&st.store).apps(done).map_err(err)?;
     Ok(apps.into_iter().map(|(app_exe, count)| AppCount { app_exe, count }).collect())
 }
 

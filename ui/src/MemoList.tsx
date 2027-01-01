@@ -152,7 +152,8 @@ export function MemoList({
             <DoneFilterBar value={doneFilter} onChange={setDoneFilter} />
           </div>
         )}
-      {(apps.length > 1 || appFilter) && (
+      {/* Under Open or Done even a single app says something: where those memos came from. */}
+      {(apps.length > (doneFilter === "all" ? 1 : 0) || appFilter) && (
         <div className="list-filter">
           <select
             className="select"
@@ -164,7 +165,7 @@ export function MemoList({
             {appFilter &&
               !apps.some(
                 (a) => a.appExe.toLowerCase() === appFilter.toLowerCase(),
-              ) && <option value={appFilter}>{appName(appFilter)}</option>}
+              ) && <option value={appFilter}>{appName(appFilter)} (0)</option>}
             {apps.map((a) => (
               <option key={a.appExe} value={a.appExe}>
                 {appName(a.appExe)} ({a.count})
