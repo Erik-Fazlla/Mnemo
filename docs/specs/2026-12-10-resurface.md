@@ -13,7 +13,8 @@ may slow or risk recording (audio is saved first, always).
   and the busiest day.
 - **Topics** are computed locally from the week's transcripts: words are folded (accents, case,
   final sigma, the same as search), Greek + English stopwords and filler («λοιπόν», "like") are
-  dropped, and the terms that appear in the most memos win (needs ≥ 2 memos). Up to 6 chips;
+  dropped, and the terms that appear in the most memos win (needs ≥ 3 memos, or one in ten when there
+  are more than 30; 0.9.5 also drops common verbs). No topics are shown when nothing stands out. Up to 6 chips;
   clicking one searches for it. Deterministic, works without the meaning model.
 - **Notification**: setting "Weekly digest notification" (off by default). Sunday 18:00, or at the
   next start if the PC was off; never twice for the same week (last-sent week stored in
